@@ -15,6 +15,7 @@ interface VoiceCall {
 }
 
 interface SamplerRecord {
+  connectedTo: unknown;
   urls: Record<string, string>;
   release: number;
   attacks: VoiceCall[];
@@ -103,6 +104,13 @@ vi.mock('tone', () => {
   }
 
   class FakeSampler implements SamplerRecord {
+    connectedTo: unknown;
+
+    connect(dest: unknown) {
+      this.connectedTo = dest;
+      return this;
+    }
+
     urls: Record<string, string>;
 
     release: number;
@@ -336,13 +344,16 @@ describe('createInstrument', () => {
 
   it('connects to the provided destination when given', async () => {
     const destination = { fakeDestination: true };
-    const player = createInstrument('synth', {
+    const player = createInstrument('upright', {
       baseUrl: '/mmm/',
       destination: destination as never,
     });
+    await vi.waitFor(() => expect(toneState.samplers).toHaveLength(1));
+    toneState.samplers[0].finishLoad();
     await player.loaded;
     // Voices share the player's output node, which connects to the destination.
     expect(toneState.synth.connectedTo).toBe(toneState.outNodes[0]);
+    expect(toneState.samplers[0].connectedTo).toBe(toneState.outNodes[0]);
     expect(toneState.outConnections.at(-1)).toBe(destination);
   });
 

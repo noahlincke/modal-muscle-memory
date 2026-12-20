@@ -5,6 +5,7 @@ export interface MidiInputSummary {
   name: string;
   manufacturer: string;
   state: MIDIPortDeviceState;
+  transport?: 'network' | 'local';
 }
 
 export interface MidiConnectionState {
@@ -17,7 +18,24 @@ export interface MidiConnectionState {
 
 interface MidiAccessControllerOptions {
   onMessage: (message: ParsedMidiMessage) => void;
+  onPanic?: () => void;
   onStateChange?: (state: MidiConnectionState) => void;
+}
+
+export interface NativeMidi {
+  inputs: MidiInputSummary[];
+  refresh?: () => void;
+  receive?: (id: string, bytes: number[]) => void;
+}
+
+declare global {
+  interface Window {
+    mmmMidi?: NativeMidi;
+  }
+}
+
+function nativeMidi() {
+  return typeof window !== 'undefined' ? window.mmmMidi : undefined;
 }
 
 function getMidiUnsupportedMessage(): string {
@@ -40,7 +58,7 @@ function getMidiUnsupportedMessage(): string {
 }
 
 export function createMidiFallbackState(): MidiConnectionState {
-  const supported = typeof navigator !== 'undefined' && 'requestMIDIAccess' in navigator;
+  const supported = !!nativeMidi() || (typeof navigator !== 'undefined' && 'requestMIDIAccess' in navigator);
 
   return {
     supported,
@@ -63,6 +81,12 @@ function summarizeInputs(access: MIDIAccess): MidiInputSummary[] {
 export class MidiAccessController {
   private access: MIDIAccess | null = null;
 
+  private generation = 0;
+
+  private detachNative?: () => void;
+
+  private readonly onPanic?: () => void;
+
   private activeInput: MIDIInput | null = null;
 
   private state: MidiConnectionState = createMidiFallbackState();
@@ -72,11 +96,38 @@ export class MidiAccessController {
   private readonly onStateChange?: MidiAccessControllerOptions['onStateChange'];
 
   constructor(options: MidiAccessControllerOptions) {
+    this.onPanic = options.onPanic;
     this.onMessage = options.onMessage;
     this.onStateChange = options.onStateChange;
   }
 
   async initialize(preferredInputId: string | null = null): Promise<MidiConnectionState> {
+    const generation = ++this.generation;
+    const bridge = nativeMidi();
+    if (bridge) {
+      bridge.refresh = () => {
+        const inputs = bridge.inputs.filter(input => input.state === 'connected');
+        const activeInputId = this.selectInput(inputs, preferredInputId)?.id ?? null;
+        if (this.state.activeInputId && activeInputId !== this.state.activeInputId) this.onPanic?.();
+        this.state = { supported: true, ready: !!activeInputId, inputs, activeInputId, error: null };
+        this.emitState();
+      };
+      bridge.receive = (id, bytes) => {
+        if (id !== this.state.activeInputId || bytes.length !== 3) return;
+        if ((bytes[0] & 0xf0) === 0xb0 && [120, 123].includes(bytes[1])) {
+          this.onPanic?.();
+          return;
+        }
+        this.onMessage(parseMidiMessage(Uint8Array.from(bytes), performance.now()));
+      };
+      this.detachNative = () => {
+        delete bridge.refresh;
+        delete bridge.receive;
+        this.onPanic?.();
+      };
+      bridge.refresh();
+      return this.state;
+    }
     if (!this.state.supported) {
       this.state = {
         ...this.state,
@@ -88,8 +139,11 @@ export class MidiAccessController {
     }
 
     try {
-      this.access = await navigator.requestMIDIAccess({ sysex: false });
-      this.access.onstatechange = () => {
+      const access = await navigator.requestMIDIAccess({ sysex: false });
+      // The browser can resolve an old permission prompt after an account switch.
+      if (generation !== this.generation) return this.state;
+      this.access = access;
+      access.onstatechange = () => {
         this.refreshInputs(preferredInputId);
       };
 
@@ -97,6 +151,7 @@ export class MidiAccessController {
 
       return this.state;
     } catch (error) {
+      if (generation !== this.generation) return this.state;
       this.state = {
         ...this.state,
         ready: false,
@@ -108,6 +163,9 @@ export class MidiAccessController {
   }
 
   disconnect(): void {
+    this.generation++;
+    this.detachNative?.();
+    this.detachNative = undefined;
     if (this.activeInput) {
       this.activeInput.onmidimessage = null;
       this.activeInput = null;
@@ -115,6 +173,7 @@ export class MidiAccessController {
 
     if (this.access) {
       this.access.onstatechange = null;
+      this.access = null;
     }
   }
 
@@ -140,6 +199,7 @@ export class MidiAccessController {
       const midiInput = this.access.inputs.get(nextInput.id) ?? null;
       if (midiInput) {
         midiInput.onmidimessage = (event: MIDIMessageEvent) => {
+          if (this.activeInput !== midiInput) return;
           const data = event.data ?? new Uint8Array();
           this.onMessage(parseMidiMessage(data, event.timeStamp));
         };
@@ -173,14 +233,16 @@ export class MidiAccessController {
       }
     }
 
-    if (this.activeInput) {
-      const current = inputs.find((input) => input.id === this.activeInput?.id);
+    const local = inputs.filter(input => input.transport === 'local');
+    const candidates = local.length ? local : inputs;
+    if (this.state.activeInputId) {
+      const current = candidates.find((input) => input.id === this.state.activeInputId);
       if (current) {
         return current;
       }
     }
 
-    return inputs[0];
+    return candidates[0];
   }
 
   private emitState(): void {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MicAccessController } from './micAccess';
 
 class FakeMediaStreamTrack {
@@ -37,15 +37,16 @@ class FakeAudioContext {
 }
 
 function stubGetUserMedia(getUserMedia: () => Promise<unknown>): void {
-  Object.defineProperty(navigator, 'mediaDevices', {
-    value: { getUserMedia },
-    configurable: true,
-  });
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
 }
 
 describe('MicAccessController', () => {
   beforeEach(() => {
     vi.stubGlobal('AudioContext', FakeAudioContext);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('stops a late-arriving stream when stop() runs during getUserMedia', async () => {
@@ -81,5 +82,74 @@ describe('MicAccessController', () => {
 
     expect(stream.tracks[0].stopped).toBe(true);
     expect(controller.getState().listening).toBe(false);
+  });
+
+  it('stops only the obsolete stream when another start has already succeeded', async () => {
+    let resolveFirst!: (stream: FakeMediaStream) => void;
+    const first = new Promise<FakeMediaStream>(resolve => { resolveFirst = resolve; });
+    const obsolete = new FakeMediaStream();
+    const current = new FakeMediaStream();
+    stubGetUserMedia(vi.fn().mockReturnValueOnce(first).mockResolvedValueOnce(current));
+    const controller = new MicAccessController({ onObservation: vi.fn() });
+    const pending = controller.start();
+    controller.stop();
+    await controller.start();
+    resolveFirst(obsolete);
+    await pending;
+
+    expect(obsolete.tracks[0].stopped).toBe(true);
+    expect(current.tracks[0].stopped).toBe(false);
+    expect(controller.getState().listening).toBe(true);
+    controller.stop();
+    expect(current.tracks[0].stopped).toBe(true);
+  });
+
+  it('ignores a permission rejection after cleanup', async () => {
+    stubGetUserMedia(() => Promise.reject(new DOMException('Blocked', 'NotAllowedError')));
+    const onStateChange = vi.fn();
+    const controller = new MicAccessController({ onObservation: vi.fn(), onStateChange });
+    const pending = controller.start();
+    controller.stop();
+    await pending;
+    expect(onStateChange).not.toHaveBeenCalled();
+    expect(controller.getState().error).toBeNull();
+  });
+
+  it('does not stop a new session when an old AudioContext finishes resuming', async () => {
+    const obsolete = new FakeMediaStream();
+    const current = new FakeMediaStream();
+    stubGetUserMedia(vi.fn().mockResolvedValueOnce(obsolete).mockResolvedValueOnce(current));
+    let resume!: () => void;
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext {
+      state = 'suspended';
+      resume = vi.fn(() => new Promise<void>(resolve => { resume = resolve; }));
+    });
+    const controller = new MicAccessController({ onObservation: vi.fn() });
+    const pending = controller.start();
+    await Promise.resolve();
+    controller.stop();
+    expect(obsolete.tracks[0].stopped).toBe(true);
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+    await controller.start();
+    resume();
+    await pending;
+    expect(current.tracks[0].stopped).toBe(false);
+    expect(controller.getState().listening).toBe(true);
+    controller.stop();
+  });
+
+  it('releases the stream and audio context if resume fails', async () => {
+    const stream = new FakeMediaStream();
+    stubGetUserMedia(async () => stream);
+    const close = vi.fn(async () => {});
+    vi.stubGlobal('AudioContext', class extends FakeAudioContext {
+      state = 'suspended';
+      resume = vi.fn(async () => { throw new Error('Cannot resume'); });
+      close = close;
+    });
+    const controller = new MicAccessController({ onObservation: vi.fn() });
+    expect(await controller.start()).toMatchObject({ listening: false, error: 'Cannot resume' });
+    expect(stream.tracks[0].stopped).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
   });
 });

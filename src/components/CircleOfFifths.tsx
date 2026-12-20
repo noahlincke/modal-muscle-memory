@@ -1,7 +1,9 @@
-import { displayMusicText, normalizePitchClass } from '../lib/theory/noteUtils';
+import { useState } from 'react';
+import { displayMusicText, midiToPitchClass, normalizePitchClass } from '../lib/theory/noteUtils';
 import {
-  CIRCLE_INTERVAL_COLORS_IN_FIFTHS_ORDER,
-  CIRCLE_INTERVAL_LABELS_IN_FIFTHS_ORDER,
+  CIRCLE_INTERVAL_COLORS_IN_FIFTHS_ORDER as colors,
+  CIRCLE_INTERVAL_LABELS_IN_FIFTHS_ORDER as degrees,
+  intervalSpellingsInFifthsOrder,
   rootsInFifthsOrderForTonic,
 } from '../lib/theory/intervalRing';
 
@@ -13,163 +15,91 @@ interface CircleOfFifthsProps {
   includedRoots?: string[];
   selectedTonic?: string | null;
   onSelectRoot?: (root: string) => void;
+  onHearInterval?: (root: string) => void;
+  symbol?: string;
+  activeNotes?: Set<number>;
+}
+
+const intervals = ['Unison', 'Perfect fifth', 'Major second', 'Major sixth', 'Major third', 'Major seventh',
+  'Tritone', 'Minor second', 'Minor sixth', 'Minor third', 'Minor seventh', 'Perfect fourth'];
+
+function point(index: number, radius: number) {
+  const angle = index * Math.PI / 6;
+  return { x: 120 + radius * Math.sin(angle), y: 120 - radius * Math.cos(angle) };
+}
+
+function sector(index: number, inner: number, outer: number) {
+  const xy = (i: number, r: number) => {
+    const { x, y } = point(i, r);
+    return x + ' ' + y;
+  };
+  const start = index - 0.49;
+  const end = index + 0.49;
+  return `M ${xy(start, outer)} A ${outer} ${outer} 0 0 1 ${xy(end, outer)}
+    L ${xy(end, inner)} A ${inner} ${inner} 0 0 0 ${xy(start, inner)} Z`;
 }
 
 export function CircleOfFifths({
-  currentTonic,
-  currentChordRoot,
-  currentChordPitchClasses,
-  visualizationMode,
-  includedRoots,
-  selectedTonic,
-  onSelectRoot,
+  currentTonic, currentChordRoot, currentChordPitchClasses, visualizationMode,
+  includedRoots, selectedTonic, onSelectRoot, onHearInterval, symbol, activeNotes,
 }: CircleOfFifthsProps) {
-  const center = 120;
-  const outerRadius = 98;
-  const intervalDotRadius = 78;
-  const intervalTextRadius = 62;
-  const arrowTipRadius = outerRadius - 14;
-
-  const chordRoot = currentChordRoot ? normalizePitchClass(currentChordRoot) : null;
-  const displayedRoots = rootsInFifthsOrderForTonic(currentTonic);
-  const currentRootBorderColor = 'var(--signal)';
-  const chordPitchClasses = [...new Set(currentChordPitchClasses.map((pitchClass) => normalizePitchClass(pitchClass)))];
-  const tonicPitchClass = currentTonic ? normalizePitchClass(currentTonic) : null;
-  const selectedTonicPitchClass = selectedTonic ? normalizePitchClass(selectedTonic) : null;
-  const includedRootSet = includedRoots ? new Set(includedRoots.map((root) => normalizePitchClass(root))) : null;
-
-  const nodePositions = displayedRoots.reduce<Record<string, { x: number; y: number }>>((result, root, index) => {
-    const angle = (-Math.PI / 2) + (index / displayedRoots.length) * Math.PI * 2;
-    result[normalizePitchClass(root)] = {
-      x: center + Math.cos(angle) * arrowTipRadius,
-      y: center + Math.sin(angle) * arrowTipRadius,
-    };
-    return result;
-  }, {});
-
+  const roots = rootsInFifthsOrderForTonic(currentTonic);
+  const names = onSelectRoot ? roots : intervalSpellingsInFifthsOrder(currentTonic ?? 'C');
+  const chord = new Set(currentChordPitchClasses.map(normalizePitchClass));
+  const included = includedRoots && new Set(includedRoots.map(normalizePitchClass));
+  const sounding = new Set(Array.from(activeNotes ?? [], midiToPitchClass).map(normalizePitchClass));
+  const [heard, setHeard] = useState<{ index: number; chord?: string; key: string | null }>();
+  const heardIndex = heard?.chord === symbol && heard?.key === currentTonic ? heard.index : undefined;
+  const center = heardIndex !== undefined ? names[heardIndex] : symbol ?? currentTonic ?? 'C';
+  const sub = heardIndex !== undefined ? intervals[heardIndex] : onSelectRoot ? 'Key center' : 'In ' + (currentTonic ?? 'C');
+  const select = onSelectRoot ?? onHearInterval;
+  const choose = (index: number) => {
+    if (onHearInterval) setHeard({ index, chord: symbol, key: currentTonic });
+    select?.(roots[index]);
+  };
   return (
-    <section className="circle-panel">
-      <svg viewBox="0 0 240 240" role="img" aria-label="Circle of fifths">
-        {visualizationMode === 'chord_arrows'
-          ? chordPitchClasses.map((pitchClass) => {
-            const tip = nodePositions[pitchClass];
-            if (!tip) {
-              return null;
-            }
-
-            const isTonicArrow = tonicPitchClass === pitchClass;
-            const dx = tip.x - center;
-            const dy = tip.y - center;
-            const length = Math.sqrt((dx * dx) + (dy * dy)) || 1;
-            const ux = dx / length;
-            const uy = dy / length;
-            const headBaseX = tip.x - (ux * 10);
-            const headBaseY = tip.y - (uy * 10);
-            const perpX = -uy;
-            const perpY = ux;
-            const leftX = headBaseX + (perpX * 4);
-            const leftY = headBaseY + (perpY * 4);
-            const rightX = headBaseX - (perpX * 4);
-            const rightY = headBaseY - (perpY * 4);
-
-            return (
-              <g key={`arrow:${pitchClass}`} className="circle-arrow-group">
-                <line
-                  x1={center}
-                  y1={center}
-                  x2={headBaseX}
-                  y2={headBaseY}
-                  className={`circle-arrow-shaft ${isTonicArrow ? 'is-tonic' : ''}`.trim()}
-                />
-                <path
-                  d={`M ${leftX} ${leftY} L ${tip.x} ${tip.y} L ${rightX} ${rightY}`}
-                  className={`circle-arrow-head ${isTonicArrow ? 'is-tonic' : ''}`.trim()}
-                />
-              </g>
-            );
-          })
-          : null}
-        <circle cx={center} cy={center} r={outerRadius} className="circle-shell" />
-        <circle cx={center} cy={center} r={intervalDotRadius} className="circle-interval-shell" />
-        {displayedRoots.map((root, index) => {
-          const angle = (-Math.PI / 2) + (index / displayedRoots.length) * Math.PI * 2;
-          const x = center + Math.cos(angle) * outerRadius;
-          const y = center + Math.sin(angle) * outerRadius;
-          const normalized = normalizePitchClass(root);
-          const isCurrentRoot = chordRoot === normalized;
-          const isSelectedTonic = selectedTonicPitchClass === normalized;
-          const isIncluded = includedRootSet ? includedRootSet.has(normalized) : true;
-
-          const className = [
-            'circle-node',
-            isCurrentRoot ? 'is-current-root' : '',
-            isSelectedTonic ? 'is-selected-tonic' : '',
-            isIncluded ? 'is-included-root' : 'is-excluded-root',
-            onSelectRoot ? 'is-clickable' : '',
-          ]
-            .filter(Boolean)
-            .join(' ');
-          const groupClassName = ['circle-node-group', onSelectRoot ? 'is-clickable' : ''].filter(Boolean).join(' ');
-          const ariaLabel = onSelectRoot
-            ? `${isIncluded ? 'Select' : 'Add and select'} key ${root}`
-            : undefined;
-
+    <section className="circle-panel" aria-label="Circle of fifths">
+      <svg viewBox="0 0 240 240" aria-hidden={!!select}>
+        <circle cx="120" cy="120" r="115" className="wheel-rim" />
+        {roots.map((root, i) => {
+          const pc = normalizePitchClass(root);
+          const isIncluded = !included || included.has(pc);
+          const selected = selectedTonic && normalizePitchClass(selectedTonic) === pc;
+          const primary = !!selected || (!!currentChordRoot && normalizePitchClass(currentChordRoot) === pc);
+          const lit = onSelectRoot ? isIncluded : chord.has(pc);
+          const active = sounding.has(pc) || i === heardIndex;
           return (
-            <g
-              key={root}
-              className={groupClassName}
-              role={onSelectRoot ? 'button' : undefined}
-              tabIndex={onSelectRoot ? 0 : undefined}
-              aria-label={ariaLabel}
-              onClick={onSelectRoot ? () => onSelectRoot(root) : undefined}
-              onKeyDown={onSelectRoot
-                ? (event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      onSelectRoot(root);
-                    }
-                  }
-                : undefined}
-            >
-              <circle
-                cx={x}
-                cy={y}
-                r="12"
-                className={className}
-                style={isCurrentRoot
-                  ? { stroke: currentRootBorderColor }
-                  : undefined}
-              />
-              <text
-                x={x}
-                y={y + 4}
-                textAnchor="middle"
-                className={`circle-label ${isIncluded ? '' : 'is-muted'}`.trim()}
-              >
-                {displayMusicText(root)}
-              </text>
+            <g key={root} className="wheel-piece" data-lit={lit} data-primary={primary} data-active={active}
+              style={{ '--tone': colors[i] } as React.CSSProperties}
+              onClick={select ? () => choose(i) : undefined}>
+              <path d={sector(i, 57, 112)} className="wheel-tile" />
+              <path d={sector(i, 106, 112)} className="wheel-hue" />
+              <text {...point(i, 90)} dy="0.34em" className="wheel-note">{displayMusicText(names[i])}</text>
+              <text {...point(i, 68)} dy="0.35em" className="wheel-degree">{displayMusicText(degrees[i])}</text>
+              {visualizationMode === 'chord_arrows' && lit && (
+                <path d="M116 74 L120 65 L124 74 Z" transform={`rotate(${30 * i} 120 120)`} fill="var(--ink)" />
+              )}
+              {active && <circle cx={point(i, 54).x} cy={point(i, 54).y} r="4" className="wheel-playing" />}
             </g>
           );
         })}
-        {visualizationMode === 'intervals'
-          ? CIRCLE_INTERVAL_LABELS_IN_FIFTHS_ORDER.map((label, index) => {
-            const angle = (-Math.PI / 2) + (index / CIRCLE_INTERVAL_LABELS_IN_FIFTHS_ORDER.length) * Math.PI * 2;
-            const dotX = center + Math.cos(angle) * intervalDotRadius;
-            const dotY = center + Math.sin(angle) * intervalDotRadius;
-            const textX = center + Math.cos(angle) * intervalTextRadius;
-            const textY = center + Math.sin(angle) * intervalTextRadius;
-
-            return (
-              <g key={`interval-${label}`}>
-                <circle cx={dotX} cy={dotY} r="4.8" className="interval-dot" style={{ fill: CIRCLE_INTERVAL_COLORS_IN_FIFTHS_ORDER[index] }} />
-                <text x={textX} y={textY + 4} textAnchor="middle" className="interval-label">
-                  {displayMusicText(label)}
-                </text>
-              </g>
-            );
-          })
-          : null}
+        <circle cx="120" cy="120" r="46" className="wheel-center" />
+        <text x="120" y="120" className="wheel-symbol" style={{ fontSize: center.length > 5 ? 17 : 23 }}>
+          {displayMusicText(center)}
+        </text>
+        <text x="120" y="137" className="wheel-caption">{displayMusicText(sub)}</text>
       </svg>
+      {/* Full wedge bounds overlap. Give each note a separate button in its
+          center for keyboard and assistive input, keeping the edges tappable. */}
+      {select && roots.map((root, i) => {
+        const { x, y } = point(i, 87);
+        const add = included && !included.has(normalizePitchClass(root));
+        const label = onSelectRoot ? (add ? 'Add and select' : 'Select') + ' key ' + root
+          : 'Hear ' + displayMusicText(names[i]) + ' · ' + intervals[i];
+        return <button type="button" key={root} className="wheel-target" aria-label={label}
+          style={{ left: x / 2.4 + '%', top: y / 2.4 + '%' }}
+          onClick={() => choose(i)} />;
+      })}
     </section>
   );
 }

@@ -136,7 +136,7 @@ describe('PreviewPlayback', () => {
     toneState.reset();
   });
 
-  it('creates one click voice when prepare is entered concurrently', async () => {
+  it('plays only the latest concurrent preview and leaves clicks off by default', async () => {
     const preview = new PreviewPlayback();
     const player = makePlayerMock();
     preview.setInstrumentPlayer(player);
@@ -150,10 +150,38 @@ describe('PreviewPlayback', () => {
     expect(toneState.volumes).toHaveLength(1);
     // Context unlock moved to audioUnlock; prepare no longer calls Tone.start().
     expect(toneState.startCalls).toBe(0);
-    // The phrase voicing reached the shared player on each run.
-    const phraseNoteOns = player.noteOnCalls.filter((call) => call.velocity === 0.45);
-    expect(phraseNoteOns).toHaveLength(8);
-    expect(phraseNoteOns.slice(0, 4).map((call) => call.midi)).toEqual([60, 64, 67, 71]);
+    expect(toneState.clickSynths[0].attacks).toEqual([]);
+    expect(player.noteOnCalls.map((call) => call.midi)).toEqual([60, 64, 67, 71]);
+  });
+
+  it('does not restart a reference or its clicks after stop during audio preparation', async () => {
+    const preview = new PreviewPlayback();
+    const player = makePlayerMock();
+    preview.setInstrumentPlayer(player);
+    const run = preview.playPhrase(phrase, { withMetronome: true });
+    preview.stop();
+    await run;
+    expect(toneState.transportStarts).toBe(0);
+    expect(player.noteOnCalls).toEqual([]);
+    expect(toneState.clickSynths[0].attacks).toEqual([]);
+  });
+
+  it('keeps the metronome owner waiting for the preview to finish or stop', async () => {
+    const preview = new PreviewPlayback();
+    preview.setInstrumentPlayer(makePlayerMock());
+    const resume = vi.fn();
+    const schedule = vi.spyOn(fakeTone.Transport, 'schedule').mockImplementation((fn, time) =>
+      toneState.scheduled.push({ time, fn }));
+    try {
+      const run = preview.playPhrase(phrase, { withMetronome: true }).then(resume);
+      await vi.waitFor(() => expect(toneState.transportStarts).toBe(1));
+      expect(resume).not.toHaveBeenCalled();
+      preview.stop();
+      await run;
+      expect(resume).toHaveBeenCalledOnce();
+    } finally {
+      schedule.mockRestore();
+    }
   });
 
   it('routes MIDI CC64 sustain to the shared player', () => {

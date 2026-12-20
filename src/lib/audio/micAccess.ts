@@ -99,9 +99,11 @@ export class MicAccessController {
       return this.state;
     }
 
+    // A previous start may still be waiting for its AudioContext to resume.
+    if (this.stream) this.stop();
     const generation = ++this.generation;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
@@ -110,19 +112,17 @@ export class MicAccessController {
       });
 
       if (generation !== this.generation) {
-        this.stop();
+        stream.getTracks().forEach(track => track.stop());
         return this.state;
       }
 
+      this.stream = stream;
       this.audioContext = createAudioContext();
       if (this.audioContext.state === 'suspended') {
         await this.audioContext.resume();
       }
 
-      if (generation !== this.generation) {
-        this.stop();
-        return this.state;
-      }
+      if (generation !== this.generation) return this.state;
 
       this.sourceNode = this.audioContext.createMediaStreamSource(this.stream);
       this.analyserNode = this.audioContext.createAnalyser();
@@ -142,6 +142,8 @@ export class MicAccessController {
       this.scheduleAnalysis();
       return this.state;
     } catch (error) {
+      if (generation !== this.generation) return this.state;
+      this.releaseCapture();
       const message = error instanceof Error ? error.message : 'Unable to access the microphone.';
       const denied = error instanceof DOMException && error.name === 'NotAllowedError';
       this.state = {
@@ -159,7 +161,19 @@ export class MicAccessController {
   stop(): void {
     this.generation += 1;
     const wasActive = this.state.ready || this.state.listening || this.stream !== null || this.audioContext !== null;
+    this.releaseCapture();
 
+    this.state = {
+      ...this.state,
+      ready: false,
+      listening: false,
+    };
+    if (wasActive) {
+      this.emitState();
+    }
+  }
+
+  private releaseCapture(): void {
     if (this.analysisTimerId !== null) {
       window.clearInterval(this.analysisTimerId);
       this.analysisTimerId = null;
@@ -177,15 +191,6 @@ export class MicAccessController {
     if (this.audioContext) {
       void this.audioContext.close();
       this.audioContext = null;
-    }
-
-    this.state = {
-      ...this.state,
-      ready: false,
-      listening: false,
-    };
-    if (wasActive) {
-      this.emitState();
     }
   }
 

@@ -1,4 +1,4 @@
-import { normalizePitchClass, pitchClassToSemitone } from './noteUtils';
+import { normalizePitchClass, pitchClassToSemitone, spellScaleDegree } from './noteUtils';
 
 const INTERVAL_LABEL_BY_SEMITONE = ['1', 'b2', '2', 'b3', '3', '4', '#4', '5', 'b6', '6', 'b7', '7'] as const;
 type IntervalLabel = (typeof INTERVAL_LABEL_BY_SEMITONE)[number];
@@ -25,6 +25,15 @@ export const CIRCLE_INTERVAL_LABELS_IN_FIFTHS_ORDER = ['1', '5', '2', '6', '3', 
 export const CIRCLE_INTERVAL_COLORS_IN_FIFTHS_ORDER = CIRCLE_INTERVAL_LABELS_IN_FIFTHS_ORDER.map(
   (label) => INTERVAL_COLOR_BY_LABEL[label],
 );
+
+// Key selection uses the app's twelve canonical names. An interval lesson needs
+// the letter for its degree, e.g. the seventh of D is C sharp.
+export function intervalSpellingsInFifthsOrder(tonic: string): string[] {
+  return CIRCLE_INTERVAL_LABELS_IN_FIFTHS_ORDER.map(label => {
+    const offset = label.startsWith('b') ? -1 : label.startsWith('#') ? 1 : 0;
+    return spellScaleDegree(tonic, Number(label.slice(-1)), offset);
+  });
+}
 
 export function rootsInFifthsOrderForTonic(tonic: string | null): string[] {
   if (!tonic) {

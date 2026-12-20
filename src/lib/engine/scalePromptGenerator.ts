@@ -1,6 +1,7 @@
 import { deriveFamiliesForContentBlocks, deriveScaleModeScaleIdsForContentBlocks } from '../../content/curriculum';
 import { getScaleFingering, hasScaleFingering } from '../../content/scaleFingerings';
 import { resolveIncludedKeyRootsForScale } from '../../content/keys';
+import { inPracticeOrder, skippedToday } from '../practiceSets';
 import { getScaleOption, SCALE_LIBRARY } from '../../content/scales';
 import type {
   PhraseFocusType,
@@ -195,7 +196,9 @@ export function listPlayableScaleTargets(config: ExerciseConfig): ScaleTarget[] 
       .map((scale) => scale.id)
     : preferredScaleIds;
 
-  return candidateScaleIds.flatMap((scaleId) => {
+  const skipped = skippedToday(config);
+  const included = candidateScaleIds.filter(id => !config.excludedScaleIds?.includes(id) && !skipped.includes(id));
+  return inPracticeOrder(included, config.practiceOrder?.scales).flatMap((scaleId) => {
     const roots = resolveIncludedKeyRootsForScale(config.keySet, config.includedKeyRoots, scaleId);
     return roots
       .filter((tonic) => hasScaleFingering(scaleId, tonic, config.scaleOctaveSpan))
@@ -217,30 +220,15 @@ export function generateScalePrompt(input: GenerateScalePromptInput): ScalePromp
   };
   const targetCenter = preferredCenterForClef(clef, midiRange);
   const playableTargets = listPlayableScaleTargets(input.config);
-  const target = input.scaleIdOverride && input.tonicOverride
-    ? {
-      scaleId: input.scaleIdOverride,
-      tonic: input.tonicOverride,
-    }
-    : input.scaleIdOverride
-      ? (() => {
-        const matching = playableTargets.filter((candidate) => candidate.scaleId === input.scaleIdOverride);
-        if (matching.length === 0) {
-          return null;
-        }
-        return input.tonicOverride
-          ? matching.find((candidate) => candidate.tonic === input.tonicOverride) ?? null
-          : choose(matching, random);
-      })()
-      : input.tonicOverride
-        ? (() => {
-          const matching = playableTargets.filter((candidate) => candidate.tonic === input.tonicOverride);
-          if (matching.length === 0) {
-            return null;
-          }
-          return choose(matching, random);
-        })()
-        : (playableTargets.length > 0 ? choose(playableTargets, random) : null);
+  const matchingScale = input.scaleIdOverride
+    ? playableTargets.filter(candidate => candidate.scaleId === input.scaleIdOverride)
+    : playableTargets;
+  const candidates = matchingScale.length ? matchingScale : playableTargets;
+  const matchingKey = input.tonicOverride
+    ? candidates.filter(candidate => candidate.tonic === input.tonicOverride)
+    : candidates;
+  const pool = matchingKey.length ? matchingKey : candidates;
+  const target = pool.length ? choose(pool, random) : null;
 
   if (!target) {
     throw new Error('No fingered scales match the current scale-mode filter.');

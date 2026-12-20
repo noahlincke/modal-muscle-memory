@@ -76,7 +76,7 @@
     margin-left: auto;
   }
 
-  /* Narrow windows get the full-width sheet, same as touch. The drawer itself is
+  /* Narrow windows get the full-width sheet. The drawer itself is
      height: 100% with internal scroll (settings.css); sizing it here with
      height: auto + min-height would overflow the fixed overlay and clip long
      sections, so only the width and border are overridden. */
@@ -85,9 +85,27 @@
     border-left: 0;
   }
 
-  .settings-lane-grid {
-    grid-template-columns: 1fr;
-  }
+}
+
+/* In the native host, let the page and piano fill the window. Only inset
+   controls, score and key annotations that could be obscured by system UI. */
+html[data-native] {
+  --safe-side: max(env(safe-area-inset-left), env(safe-area-inset-right));
+  --key-offset: max(16px, env(safe-area-inset-bottom));
+}
+
+html[data-native] .practice-topbar {
+  height: 56px;
+  padding-inline: max(var(--s-4), var(--safe-side));
+}
+
+html[data-native] .settings-drawer,
+html[data-native] .progress-body {
+  padding-inline: max(var(--s-5), var(--safe-side));
+}
+
+html[data-native] .practice-picker {
+  max-width: calc(100vw - 2 * var(--safe-side) - 24px);
 }
 
 /* Touch landscape: a strict vertical grid that fits 100dvh with no overlap and
@@ -128,7 +146,9 @@
     padding-top: var(--s-3);
   }
 
-  .notation-strip {
+  .notation-strip,
+  .notation-strip.improvisation.treble,
+  .notation-strip.improvisation.bass {
     flex: 1 1 0;
     min-height: 0;
     overflow: hidden;
@@ -151,6 +171,29 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 
+  /* Immersive mode normally reserves a second column for the circle. */
+  html[data-native] .practice-workstack {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0;
+  }
+
+  html[data-native] .keyboard-lane {
+    padding: 0;
+  }
+
+  html[data-native] .practice-notation-slot,
+  html[data-native] .piano-octave-bar {
+    padding-inline: var(--safe-side);
+  }
+
+  html[data-native] .piano-key.white .key-label {
+    margin-bottom: var(--key-offset);
+  }
+
+  html[data-native] .piano-key.white .key-marker {
+    bottom: calc(var(--key-offset) + 14px);
+  }
+
   /* Keys + octave gutter together take about 55dvh; chevrons sit above the keys. */
   .piano-stage {
     height: calc(55dvh - 48px);
@@ -162,5 +205,21 @@
 
   .scale-guide {
     display: none;
+  }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+  .flashcard-prompt {
+    min-height: 0;
+    gap: var(--s-1);
+    padding: var(--s-1);
+  }
+
+  .flashcard-prompt.is-revealed {
+    display: none;
+  }
+
+  .flashcard-prompt strong {
+    font-size: 32px;
   }
 }

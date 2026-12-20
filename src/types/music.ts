@@ -245,6 +245,8 @@ export interface PhraseEvent {
 }
 
 export interface Phrase {
+  selection?: 'manual' | 'variety' | 'chained' | 'review' | 'shuffle' | 'adaptive' | 'progress';
+  reviewAccuracy?: number;
   id: string;
   lane: ModeLane;
   tonic: string;

@@ -17,6 +17,7 @@ import { buildChordToken } from '../theory/chordToken';
 import { preferredCenterForClef } from '../theory/voicingPlacement';
 import { choosePhraseFocus } from './scheduler';
 import { orderedVoicingFamilies } from '../voicingFamilies';
+import { inPracticeOrder, skippedToday } from '../practiceSets';
 
 interface GeneratePhraseInput {
   config: ExerciseConfig;
@@ -213,9 +214,25 @@ function isFlashcardMixedRecallFlow(config: ExerciseConfig): boolean {
 }
 
 interface ImprovementTarget {
+  accuracy: number;
   progression: ProgressionDefinition;
   tonic: string;
   voicingFamily: VoicingFamily;
+}
+
+function selectionDetails(
+  progression: ProgressionDefinition, preferred: ProgressionDefinition | null,
+  override: string | undefined, randomFlow: boolean, chain: Phrase | null | undefined,
+  target: ImprovementTarget | null,
+): Pick<Phrase, 'selection' | 'reviewAccuracy'> {
+  if (override === progression.id) return { selection: 'manual' };
+  if (randomFlow) return { selection: 'shuffle' };
+  if (preferred && preferred.id !== progression.id) return { selection: 'variety' };
+  if (chain && (chain.progressionId === progression.id || chain.progression.chainTargets.includes(progression.id))) {
+    return { selection: 'chained' };
+  }
+  if (target?.progression.id === progression.id) return { selection: 'review', reviewAccuracy: target.accuracy };
+  return { selection: 'adaptive' };
 }
 
 const RECENT_PROGRESSION_WINDOW = 8;
@@ -659,8 +676,8 @@ function progressionsForContentBlocks(blockIds: ExerciseConfig['enabledContentBl
   }
 
   const ids = unique(blockIds.flatMap((blockId) => getContentBlock(blockId)?.progressionIds ?? []));
-  const allowed = new Set(ids);
-  return PROGRESSION_LIBRARY.filter((progression) => allowed.has(progression.id));
+  const library = progressionLookup(PROGRESSION_LIBRARY);
+  return ids.flatMap(id => library.get(id) ?? []);
 }
 
 function queryProgressions(config: ExerciseConfig): ProgressionDefinition[] {
@@ -675,9 +692,14 @@ function playableProgressions(config: ExerciseConfig): ProgressionDefinition[] {
   const baseProgressions = queryProgressions(config);
   const activeVoicings = new Set(activeVoicingPool(config, baseProgressions));
 
-  return baseProgressions.filter((progression) =>
-    progressionSupportsVoicingPool(progression, activeVoicings),
+  const skipped = skippedToday(config);
+  const playable = baseProgressions.filter(progression =>
+    !config.excludedProgressionIds?.includes(progression.id)
+    && !skipped.includes(progression.id)
+    && progressionSupportsVoicingPool(progression, activeVoicings),
   );
+  const byId = progressionLookup(playable);
+  return inPracticeOrder([...byId.keys()], config.practiceOrder?.progressions).map(id => byId.get(id)!);
 }
 
 export function matchingProgressionIds(config: ExerciseConfig): string[] {
@@ -920,7 +942,7 @@ export function generatePhrase({
   if (roots.length === 0 && !tonicOverride) {
     throw new Error('No keys are included for the selected progression lane.');
   }
-  const tonic = tonicOverride
+  const tonic = (tonicOverride && roots.includes(tonicOverride) ? tonicOverride : undefined)
     ?? (chainSource
       ? chooseChainedTonic(roots, chainSource.tonic, config.chainMovement, random)
       : null)
@@ -1017,6 +1039,7 @@ export function generatePhrase({
     tokensById,
     progressionId: progression.id,
     progression,
+    ...selectionDetails(progression, preferredProgression, progressionOverrideId, isRandomFlow(config), chainSource, improvementTarget),
     focusType: focus,
   };
 }
@@ -1092,7 +1115,7 @@ function generateFlashcardPhrase({
   const tonic = chooseFlashcardTonic(
     roots,
     previousPhrase,
-    tonicOverride,
+    tonicOverride && roots.includes(tonicOverride) ? tonicOverride : undefined,
     improvementTarget,
     config.chainMovement,
     isFlashcardMixedRecallFlow(config),
@@ -1148,6 +1171,7 @@ function generateFlashcardPhrase({
     },
     progressionId: progression.id,
     progression,
+    ...selectionDetails(progression, preferredProgression, progressionOverrideId, isFlashcardRandomFlow(config), chainSource, improvementTarget),
     focusType: focus,
   };
 }

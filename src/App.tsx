@@ -1,27 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Session } from '@supabase/supabase-js';
+import type { SupabaseClient, User } from '@supabase/supabase-js';
 import {
-  applyCurriculumPreset,
-  CONTENT_BLOCKS,
-  CURRICULUM_PRESETS,
-  deriveScaleModeScaleIdsForContentBlocks,
-  deriveFamiliesForContentBlocks,
-  getCurriculumPreset,
-  KEY_SET_OPTIONS,
+  getContentBlock,
   SCALE_FAMILY_OPTIONS,
 } from './content/curriculum';
 import {
-  normalizeIncludedKeyRoots,
-  nextRootOnCircle,
-  resolveIncludedKeyRootsForLane,
-  resolveIncludedKeyRootsForScale,
-  rootsForKeySet,
-} from './content/keys';
+  currentBlock, practiceBlocks, practiceExercises, practiceRoots,
+} from './lib/engine/practiceNavigation';
+import { editPracticeSet, normalizePracticeSets, skipExercise, skippedToday, stepInSet, type PracticeSetEdit } from './lib/practiceSets';
 import { getScaleOption } from './content/scales';
 import { PracticeLayout } from './components/PracticeLayout';
 import { PracticeSettingsDrawer, type ThemeMode } from './components/PracticeSettingsDrawer';
 import { RotateHint } from './components/RotateHint';
 import { ProgressScreen } from './components/ProgressScreen';
+import { progressReview } from './lib/engine/progressReview';
 import type { WalkthroughStep } from './components/WalkthroughBubble';
 import { createMicFallbackState, microphonePermissionGranted, MicAccessController, type MicConnectionState } from './lib/audio/micAccess';
 import { setupAudioUnlock, unlockAudio } from './lib/audio/audioUnlock';
@@ -42,7 +34,6 @@ import {
 import {
   activeVoicingFamiliesForPractice,
   availableVoicingFamiliesForConfig,
-  countMatchingProgressions,
   countPotentialProgressions,
   generatePhrase,
   listPotentialPhraseVariants,
@@ -68,11 +59,11 @@ import {
 } from './lib/input/qwertyInput';
 import { MicCapture, type MicCaptureDebugEvent } from './lib/input/micCapture';
 import { filterMicOverlapPitchClasses } from './lib/input/micOverlap';
-import { loadRemoteProgress, saveRemoteProgress } from './lib/auth/progressSync';
-import { getSupabaseClient, isSupabaseConfigured } from './lib/auth/supabaseClient';
+import { usePracticeSave } from './lib/auth/usePracticeSave';
+import { getSupabaseClient } from './lib/auth/supabaseClient';
 import { buildProgressionMasterySummaries, MASTERY_MIN_ATTEMPTS } from './lib/progressionMastery';
-import { createDefaultProgressState, loadProgressState, normalizeProgressState, pushAttempt, pushSession, saveProgressState } from './lib/storage/progressStore';
-import { displayMusicText, median, midiToPitchClass } from './lib/theory/noteUtils';
+import { createDefaultProgressState, loadProgressState, pushAttempt, pushSession } from './lib/storage/progressStore';
+import { median, midiToPitchClass, pitchClassToSemitone } from './lib/theory/noteUtils';
 import { preferredCenterForClef, registerForClef } from './lib/theory/voicingPlacement';
 import { buildChordToken } from './lib/theory/chordToken';
 import { orderedVoicingFamilies } from './lib/voicingFamilies';
@@ -84,8 +75,8 @@ import {
 } from './lib/theory/scaleMap';
 import { progressionSubtitle } from './lib/progressionLabels';
 import { resolveRomanToChord } from './lib/theory/roman';
-import type { EvaluationResult, Phrase, PhraseEvent, ScaleId, ScalePrompt, VoicingFamily } from './types/music';
-import type { AttemptRecord, InputMode, ProgressState } from './types/progress';
+import type { ContentBlockId, EvaluationResult, Phrase, PhraseEvent, ScaleId, ScalePrompt, VoicingFamily } from './types/music';
+import type { AttemptRecord, InputMode, PracticeList, ProgressState } from './types/progress';
 
 type Screen = 'practice' | 'progress';
 const FOOTPEDAL_RELEASE_WINDOW_MS = 650;
@@ -95,8 +86,6 @@ const WALKTHROUGH_DEBUG_PARAM = 'walkthrough';
 const MIC_DEBUG_QUERY_PARAM = 'micdebug';
 const MIC_DEBUG_STORAGE_KEY = 'modal-muscle-memory-mic-debug';
 const WALKTHROUGH_STEPS: WalkthroughStep[] = ['exercise', 'key', 'content', 'settings'];
-const ALL_CONTENT_BLOCK_IDS = CONTENT_BLOCKS.map((block) => block.id);
-const NON_FULL_LIBRARY_PRESETS = CURRICULUM_PRESETS.filter((preset) => preset.id !== 'full_library');
 const MIC_OVERLAP_GRACE_MS = 260;
 
 interface ExercisePickerItem {
@@ -108,52 +97,12 @@ interface ExercisePickerItem {
   mastered: boolean;
 }
 
-function exactCurriculumPresetIdForContentBlocks(
-  enabledContentBlockIds: ProgressState['exerciseConfig']['enabledContentBlockIds'],
-): ProgressState['exerciseConfig']['curriculumPresetId'] | null {
-  const normalized = [...enabledContentBlockIds].sort();
-  const matchedPreset = CURRICULUM_PRESETS.find((preset) => {
-    const presetBlockIds = [...preset.enabledContentBlockIds].sort();
-    return presetBlockIds.length === normalized.length
-      && presetBlockIds.every((blockId, index) => blockId === normalized[index]);
-  });
-
-  return matchedPreset?.id ?? null;
+function readPreference(key: string) {
+  try { return window.localStorage.getItem(key); } catch { return null; }
 }
 
-function toggleCurriculumPresetContentBlocks(
-  config: ProgressState['exerciseConfig'],
-  presetId: ProgressState['exerciseConfig']['curriculumPresetId'],
-): ProgressState['exerciseConfig']['enabledContentBlockIds'] {
-  if (presetId === 'full_library') {
-    return [...ALL_CONTENT_BLOCK_IDS];
-  }
-
-  const preset = getCurriculumPreset(presetId);
-  if (!preset) {
-    return [...config.enabledContentBlockIds];
-  }
-
-  const fullLibrarySelected = config.enabledContentBlockIds.length === ALL_CONTENT_BLOCK_IDS.length
-    && ALL_CONTENT_BLOCK_IDS.every((blockId) => config.enabledContentBlockIds.includes(blockId));
-  const presetSelected = !fullLibrarySelected
-    && preset.enabledContentBlockIds.every((blockId) => config.enabledContentBlockIds.includes(blockId));
-
-  const nextIds = fullLibrarySelected
-    ? [...preset.enabledContentBlockIds]
-    : (presetSelected
-      ? config.enabledContentBlockIds.filter((blockId) => !preset.enabledContentBlockIds.includes(blockId))
-      : [...new Set([...config.enabledContentBlockIds, ...preset.enabledContentBlockIds])]);
-
-  if (nextIds.length === 0) {
-    return [...config.enabledContentBlockIds];
-  }
-
-  const allNonFullPresetsCovered = NON_FULL_LIBRARY_PRESETS.every((candidate) => (
-    candidate.enabledContentBlockIds.every((blockId) => nextIds.includes(blockId))
-  ));
-
-  return allNonFullPresetsCovered ? [...ALL_CONTENT_BLOCK_IDS] : nextIds;
+function savePreference(key: string, value: string) {
+  try { window.localStorage.setItem(key, value); } catch { /* Session-only preference. */ }
 }
 
 function loadInitialTheme(): ThemeMode {
@@ -161,7 +110,7 @@ function loadInitialTheme(): ThemeMode {
     return 'system';
   }
 
-  const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+  const savedTheme = readPreference(THEME_STORAGE_KEY);
   if (savedTheme === 'light' || savedTheme === 'dark') {
     return savedTheme;
   }
@@ -175,18 +124,6 @@ function loadInitialTheme(): ThemeMode {
 
 function pct(value: number): string {
   return `${Math.round(value * 100)}%`;
-}
-
-function formatIncludedKeysLabel(roots: string[]): string {
-  return roots.length > 0 ? roots.map(displayMusicText).join(', ') : 'None selected.';
-}
-
-function authRedirectUrl(): string {
-  if (typeof window === 'undefined') {
-    return import.meta.env.BASE_URL;
-  }
-
-  return new URL(import.meta.env.BASE_URL, window.location.origin).toString();
 }
 
 function walkthroughDebugEnabled(): boolean {
@@ -216,7 +153,7 @@ function micDebugEnabled(): boolean {
     return true;
   }
 
-  return truthyDebugValue(window.localStorage.getItem(MIC_DEBUG_STORAGE_KEY));
+  return truthyDebugValue(readPreference(MIC_DEBUG_STORAGE_KEY));
 }
 
 function loadInitialWalkthroughStep(): WalkthroughStep | null {
@@ -228,7 +165,7 @@ function loadInitialWalkthroughStep(): WalkthroughStep | null {
     return WALKTHROUGH_STEPS[0];
   }
 
-  return window.localStorage.getItem(WALKTHROUGH_STORAGE_KEY) === 'done'
+  return readPreference(WALKTHROUGH_STORAGE_KEY) === 'done'
     ? null
     : WALKTHROUGH_STEPS[0];
 }
@@ -561,8 +498,34 @@ function flashcardAttemptStillPossible(
   });
 }
 
+function exerciseSignature({ exerciseConfig, settings }: ProgressState) {
+  // A new device may still have the default config without the optional lists.
+  return JSON.stringify([settings.staffClef, settings.registerMin, settings.registerMax,
+    { ...normalizePracticeSets(), ...exerciseConfig }]);
+}
+
 export default function App() {
-  const supabase = useMemo(() => getSupabaseClient(), []);
+  const client = useMemo(() => getSupabaseClient(), []);
+  const [user, setUser] = useState<User | null>(null);
+
+  useEffect(() => {
+    if (!client) return;
+    const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
+      // A refresh can restore a session after an offline INITIAL_SESSION.
+      // The user ID key below preserves live practice for the same account.
+      const next = session?.user ?? null;
+      setUser(current => current?.id === next?.id && current?.email === next?.email ? current : next);
+    });
+    return () => subscription.unsubscribe();
+  }, [client]);
+
+  return <Practice key={user?.id ?? 'guest'} client={client} user={user} />;
+}
+
+function Practice({ client, user }: { client: SupabaseClient | null; user: User | null }) {
+  const [progress, setProgress] = useState(() => loadProgressState(user?.id));
+  const progressRef = useRef(progress);
+  const currentProgress = useCallback(() => progressRef.current, []);
   const walkthroughDebug = useMemo(() => walkthroughDebugEnabled(), []);
   const micDebugTraceEnabled = useMemo(() => micDebugEnabled(), []);
   const [screen, setScreen] = useState<Screen>('practice');
@@ -572,23 +535,12 @@ export default function App() {
   const [systemPrefersDark, setSystemPrefersDark] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
-  const [progress, setProgress] = useState<ProgressState>(() => loadProgressState());
   const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep | null>(() => loadInitialWalkthroughStep());
-  const [authEmail, setAuthEmail] = useState<string | null>(null);
-  const [authStatusText, setAuthStatusText] = useState<string | null>(
-    isSupabaseConfigured() ? null : 'Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable cloud save.',
-  );
-  const [cloudSyncState, setCloudSyncState] = useState<'offline' | 'idle' | 'sending_link' | 'syncing' | 'synced' | 'error'>(
-    isSupabaseConfigured() ? 'idle' : 'offline',
-  );
-  const progressRef = useRef<ProgressState>(progress);
-  const remoteSyncReadyRef = useRef(false);
-  const remoteSyncTimerRef = useRef<number | null>(null);
-  const authUserIdRef = useRef<string | null>(null);
 
   const [phrase, setPhrase] = useState<Phrase | null>(null);
   const phraseRef = useRef<Phrase | null>(null);
-  const [scalePromptSeed, setScalePromptSeed] = useState(0);
+  const modeBeforeReview = useRef<ProgressState['exerciseConfig']['mode']>('guided');
+  const [scalePromptSeed, setScalePromptSeed] = useState(() => ({ nonce: 0, draw: Math.random() }));
   const [scalePromptOverrides, setScalePromptOverrides] = useState<{
     scaleId?: ScaleId;
     tonic?: string;
@@ -659,13 +611,7 @@ export default function App() {
   const selectionLocksRef = useRef<SelectionLocks>({ exercise: false, key: false });
   const scaleAdvanceTimerRef = useRef<number | null>(null);
 
-  const activeCurriculumPreset = useMemo(
-    () => {
-      const matchedPresetId = exactCurriculumPresetIdForContentBlocks(progress.exerciseConfig.enabledContentBlockIds);
-      return matchedPresetId ? getCurriculumPreset(matchedPresetId) : null;
-    },
-    [progress.exerciseConfig.enabledContentBlockIds],
-  );
+  const [preferredBlock, setPreferredBlock] = useState<ContentBlockId>();
 
   const potentialPhraseVariants = useMemo(() => listPotentialPhraseVariants(progress), [progress]);
   const potentialProgressionCount = useMemo(() => countPotentialProgressions(progress), [progress]);
@@ -675,7 +621,14 @@ export default function App() {
   );
   const inputMode = progress.settings.inputMode;
   const midiInputId = progress.settings.midiInputId;
-  const playInputNotes = progress.settings.playInputNotes;
+  const [playMidiNotes, setMidiPlaybackEnabled] = useState(false);
+  const midiPlaybackRef = useRef(false);
+  const setPlayMidiNotes = useCallback((enabled: boolean) => {
+    // MIDI packets can arrive between a source change and the next render.
+    midiPlaybackRef.current = enabled;
+    setMidiPlaybackEnabled(enabled);
+  }, []);
+  const playInputNotes = inputMode === 'midi' ? playMidiNotes : progress.settings.playInputNotes;
   const practiceCountsTowardProgress = progress.settings.practiceTrackingMode === 'test';
 
   const deckMasteryPct = useMemo(() => {
@@ -687,10 +640,6 @@ export default function App() {
     const average = stats.reduce((sum, value) => sum + value, 0) / stats.length;
     return average * 100;
   }, [progress.nodeMastery]);
-
-  useEffect(() => {
-    progressRef.current = progress;
-  }, [progress]);
 
   // Preload Tone and hook capture-phase gesture listeners so the first tap can
   // unlock WebKit's suspended AudioContext synchronously.
@@ -707,85 +656,8 @@ export default function App() {
   }, [selectionLocks]);
 
   useEffect(() => {
-    if (!supabase) {
-      return undefined;
-    }
-
-    let active = true;
-
-    const syncSession = async (session: Session | null) => {
-      if (!active) {
-        return;
-      }
-
-      if (!session?.user) {
-        authUserIdRef.current = null;
-        remoteSyncReadyRef.current = false;
-        setAuthEmail(null);
-        setCloudSyncState('idle');
-        return;
-      }
-
-      authUserIdRef.current = session.user.id;
-      setAuthEmail(session.user.email ?? null);
-      setAuthStatusText(null);
-      setCloudSyncState('syncing');
-      remoteSyncReadyRef.current = false;
-
-      try {
-        const remoteProgress = await loadRemoteProgress(supabase, session.user.id);
-        if (!active || authUserIdRef.current !== session.user.id) {
-          return;
-        }
-
-        if (remoteProgress) {
-          progressRef.current = remoteProgress;
-          setProgress(remoteProgress);
-          saveProgressState(remoteProgress);
-        } else {
-          await saveRemoteProgress(supabase, session.user.id, progressRef.current);
-        }
-
-        remoteSyncReadyRef.current = true;
-        setCloudSyncState('synced');
-      } catch (error) {
-        remoteSyncReadyRef.current = false;
-        setCloudSyncState('error');
-        setAuthStatusText(error instanceof Error ? error.message : 'Cloud sync failed.');
-      }
-    };
-
-    void supabase.auth.getSession().then(({ data, error }) => {
-      if (error) {
-        setCloudSyncState('error');
-        setAuthStatusText(error.message);
-        return;
-      }
-
-      void syncSession(data.session);
-    });
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      void syncSession(session);
-    });
-
-    return () => {
-      active = false;
-      subscription.unsubscribe();
-      if (remoteSyncTimerRef.current !== null) {
-        window.clearTimeout(remoteSyncTimerRef.current);
-        remoteSyncTimerRef.current = null;
-      }
-    };
-  }, [supabase]);
-
-  useEffect(() => {
     qwertyOctaveShiftRef.current = qwertyOctaveShift;
   }, [qwertyOctaveShift]);
-
-  useEffect(() => {
-    phraseRef.current = phrase;
-  }, [phrase]);
 
   useEffect(() => {
     currentEventIndexRef.current = currentEventIndex;
@@ -820,23 +692,16 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
     document.documentElement.style.colorScheme = resolvedTheme;
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    savePreference(THEME_STORAGE_KEY, theme);
   }, [theme, resolvedTheme]);
 
   useEffect(() => {
     document.documentElement.dataset.immersive = progress.settings.immersiveMode ? 'true' : 'false';
   }, [progress.settings.immersiveMode]);
 
-  const commitProgress = useCallback((next: ProgressState) => {
-    const normalized = normalizeProgressState(next);
-    progressRef.current = normalized;
-    setProgress(normalized);
-    saveProgressState(normalized);
-  }, []);
-
   const completeWalkthrough = useCallback(() => {
     if (!walkthroughDebug) {
-      window.localStorage.setItem(WALKTHROUGH_STORAGE_KEY, 'done');
+      savePreference(WALKTHROUGH_STORAGE_KEY, 'done');
     }
     setWalkthroughStep(null);
   }, [walkthroughDebug]);
@@ -860,105 +725,17 @@ export default function App() {
     setWalkthroughStep(nextStep);
   }, [completeWalkthrough, walkthroughStep]);
 
-  useEffect(() => {
-    if (!supabase || !remoteSyncReadyRef.current || !authUserIdRef.current) {
-      return undefined;
-    }
-
-    if (remoteSyncTimerRef.current !== null) {
-      window.clearTimeout(remoteSyncTimerRef.current);
-    }
-
-    remoteSyncTimerRef.current = window.setTimeout(() => {
-      const userId = authUserIdRef.current;
-      if (!userId) {
-        return;
-      }
-
-      setCloudSyncState('syncing');
-      void saveRemoteProgress(supabase, userId, progressRef.current)
-        .then(() => {
-          setCloudSyncState('synced');
-          setAuthStatusText(null);
-        })
-        .catch((error) => {
-          setCloudSyncState('error');
-          setAuthStatusText(error instanceof Error ? error.message : 'Cloud sync failed.');
-        });
-    }, 500);
-
-    return () => {
-      if (remoteSyncTimerRef.current !== null) {
-        window.clearTimeout(remoteSyncTimerRef.current);
-        remoteSyncTimerRef.current = null;
-      }
-    };
-  }, [progress, supabase]);
-
-  const requestEmailSignIn = useCallback((email: string) => {
-    if (!supabase || email.length === 0) {
-      return;
-    }
-
-    setCloudSyncState('sending_link');
-    setAuthStatusText(null);
-    void supabase.auth.signInWithOtp({
-      email,
-      options: {
-        emailRedirectTo: authRedirectUrl(),
-      },
-    }).then(({ error }) => {
-      if (error) {
-        setCloudSyncState('error');
-        setAuthStatusText(error.message);
-        return;
-      }
-
-      setCloudSyncState('idle');
-      setAuthStatusText(`Sign-in link sent to ${email}.`);
-    });
-  }, [supabase]);
-
-  const signOut = useCallback(() => {
-    if (!supabase) {
-      return;
-    }
-
-    void supabase.auth.signOut().then(({ error }) => {
-      if (error) {
-        setCloudSyncState('error');
-        setAuthStatusText(error.message);
-        return;
-      }
-
-      setAuthStatusText('Signed out. Local progress remains in this browser.');
-    });
-  }, [supabase]);
-
-  const syncNow = useCallback(() => {
-    const userId = authUserIdRef.current;
-    if (!supabase || !userId) {
-      return;
-    }
-
-    setCloudSyncState('syncing');
-    setAuthStatusText(null);
-    void saveRemoteProgress(supabase, userId, progressRef.current)
-      .then(() => {
-        setCloudSyncState('synced');
-      })
-      .catch((error) => {
-        setCloudSyncState('error');
-        setAuthStatusText(error instanceof Error ? error.message : 'Cloud sync failed.');
-      });
-  }, [supabase]);
-
   const updateCurrentEventIndex = useCallback((nextIndex: number) => {
     currentEventIndexRef.current = nextIndex;
     setCurrentEventIndex(nextIndex);
   }, []);
 
   const resetPracticeSurface = useCallback((nextPhrase: Phrase | null) => {
+    if (scaleAdvanceTimerRef.current !== null) {
+      window.clearTimeout(scaleAdvanceTimerRef.current);
+      scaleAdvanceTimerRef.current = null;
+    }
+    phraseRef.current = nextPhrase;
     setPhrase(nextPhrase);
     setCompletedScaleNoteIndices(new Set());
     currentScaleNoteIndexRef.current = 0;
@@ -988,7 +765,7 @@ export default function App() {
   }, [updateCurrentEventIndex]);
 
   const scalePrompt = useMemo<ScalePrompt | null>(() => {
-    if (progress.exerciseConfig.mode !== 'scale') {
+    if (progress.exerciseConfig.mode !== 'scale' || !playableScaleTargetCount) {
       return null;
     }
 
@@ -996,7 +773,9 @@ export default function App() {
       return generateScalePrompt({
         config: progress.exerciseConfig,
         progress,
-        promptNonce: scalePromptSeed,
+        // A history or tempo update may rebuild progress without advancing the scale.
+        promptNonce: scalePromptSeed.nonce,
+        random: () => scalePromptSeed.draw,
         scaleIdOverride: scalePromptOverrides.scaleId,
         tonicOverride: scalePromptOverrides.tonic,
       });
@@ -1008,6 +787,7 @@ export default function App() {
     progress,
     scalePromptOverrides,
     scalePromptSeed,
+    playableScaleTargetCount,
   ]);
 
   useEffect(() => {
@@ -1019,7 +799,8 @@ export default function App() {
     tonic?: string;
   }) => {
     setScalePromptOverrides(overrides);
-    setScalePromptSeed((current) => current + 1);
+    const draw = Math.random();
+    setScalePromptSeed(current => ({ nonce: current.nonce + 1, draw }));
   }, []);
 
   const syncVisibleMidiNotes = useCallback(() => {
@@ -1142,7 +923,7 @@ export default function App() {
         midiRange: useKeyboardFriendlyRange
           ? qwertyFriendlyRangeForOctaveShift(qwertyOctaveShiftRef.current)
           : undefined,
-        previousPhrase: (
+        previousPhrase: phraseRef.current?.selection !== 'progress' && (
           (state.exerciseConfig.mode === 'improvisation'
             && state.exerciseConfig.improvisationProgressionMode === 'chained')
           || (state.exerciseConfig.mode === 'guided'
@@ -1181,7 +962,7 @@ export default function App() {
       return;
     }
 
-    const useKeyboardFriendlyRange = inputMode === 'qwerty';
+    const useKeyboardFriendlyRange = progressRef.current.settings.inputMode === 'qwerty';
 
     carryoverNotesRef.current = new Set(captureRef.current.activeNoteNumbers);
     suppressCarryoverDisplayRef.current = false;
@@ -1208,151 +989,147 @@ export default function App() {
       console.error('Unable to generate selected phrase.', error);
       resetPracticeSurface(null);
     }
-  }, [inputMode, regenerateScalePrompt, resetPracticeSurface]);
+  }, [regenerateScalePrompt, resetPracticeSurface]);
 
-  const stepCurrentKey = useCallback((direction: 'clockwise' | 'counterclockwise') => {
-    if (progressRef.current.exerciseConfig.mode === 'scale') {
-      if (!scalePrompt) {
+  const localActionPending = useRef(false);
+  const applyProgress = useCallback((next: ProgressState) => {
+    // Only the immediate apply belongs to the local action. A subsequent apply
+    // can include changes from a different tab, even in the same save call.
+    const localAction = localActionPending.current;
+    localActionPending.current = false;
+    const previous = progressRef.current;
+    progressRef.current = next;
+    setProgress(next);
+
+    // Local actions choose their own prompt, including manual jumps and quick reviews.
+    // A sync or import has no such action, so replace any incompatible live prompt here.
+    if (!localAction && exerciseSignature(previous) !== exerciseSignature(next)) {
+      previewRequestIdRef.current++;
+      previewRef.current.stop();
+      captureRef.current.clear();
+      micCaptureRef.current.clear();
+      scaleCaptureRef.current.clear();
+      unlockSelectionLocks();
+      setPreferredBlock(undefined);
+      setStreak(0);
+      if (previous.settings.staffClef !== next.settings.staffClef) {
+        qwertyOctaveShiftRef.current = defaultQwertyOctaveShiftForClef(next.settings.staffClef);
+        setQwertyOctaveShift(qwertyOctaveShiftRef.current);
+      }
+      if (next.exerciseConfig.mode !== 'scale' && !playableProgressionIds(next.exerciseConfig, next).length) {
+        setKeyboardTargetOverrideNotes(null);
+        resetPracticeSurface(null);
+      } else {
+        generateSelectedPhrase(next.exerciseConfig);
+      }
+    } else if (previous.settings.tempo !== next.settings.tempo) {
+      const { tempo } = next.settings;
+      if (phraseRef.current) {
+        phraseRef.current = { ...phraseRef.current, tempo };
+        setPhrase(phraseRef.current);
+      }
+      if (isRunningRef.current && next.settings.metronomeEnabled) metronomeRef.current.setTempo(tempo);
+    }
+  }, [generateSelectedPhrase, resetPracticeSurface, unlockSelectionLocks]);
+  const { commitProgress: persistProgress, ...save } = usePracticeSave(client, user?.id, currentProgress, applyProgress);
+  const commitProgress = useCallback((next: ProgressState) => {
+    localActionPending.current = true;
+    void persistProgress(next);
+  }, [persistProgress]);
+
+  const currentExercise = scalePrompt?.scaleId ?? phrase?.progressionId;
+  const currentTonic = scalePrompt?.tonic ?? phrase?.tonic;
+  const exerciseList = progress.exerciseConfig.mode === 'scale' ? 'scales' : 'progressions';
+  const selectedExercises = useMemo(() => practiceExercises(progress.exerciseConfig, progress), [progress]);
+  const skipped = skippedToday(progress.exerciseConfig);
+  useEffect(() => {
+    if (!progress.exerciseConfig.skipped?.exercises.length) return;
+    const clearExpired = () => {
+      const state = progressRef.current;
+      if (!skippedToday(state.exerciseConfig).length) {
+        commitProgress({ ...state, exerciseConfig: { ...state.exerciseConfig, skipped: undefined } });
+      }
+    };
+    const tomorrow = new Date();
+    tomorrow.setHours(24, 0, 0, 0);
+    const timer = window.setTimeout(clearExpired, tomorrow.getTime() - Date.now() + 100);
+    document.addEventListener('visibilitychange', clearExpired);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', clearExpired);
+    };
+  }, [progress.exerciseConfig.skipped, commitProgress]);
+  const blocks = practiceBlocks(progress.exerciseConfig, selectedExercises);
+  const activeBlock = currentBlock(blocks, currentExercise, preferredBlock);
+  const allowedRoots = practiceRoots(progress.exerciseConfig, phrase?.lane, scalePrompt?.scaleId);
+
+  const navigatePractice = useCallback((list: PracticeList, jumpTo?: string, edit?: PracticeSetEdit) => {
+    const state = progressRef.current;
+    const previous = state.exerciseConfig;
+    let config = edit ? { ...editPracticeSet(previous, list, edit), ...edit.options } : previous;
+    if (jumpTo && skippedToday(config).includes(jumpTo)) config = skipExercise(config, jumpTo, false);
+    const modeChanged = config.mode !== previous.mode;
+    if (modeChanged || config.enabledScaleFamilyIds !== previous.enabledScaleFamilyIds) {
+      config = normalizeVoicingSelection(config, config.mode === 'chord_flashcards'
+        || config.enabledScaleFamilyIds !== previous.enabledScaleFamilyIds);
+    }
+    if (modeChanged) {
+      const improv = config.mode === 'improvisation';
+      const next: ProgressState = {
+        ...state,
+        exerciseConfig: config,
+        settings: {
+          ...state.settings,
+          practiceTrackingMode: improv ? 'play' : 'test',
+          scaleGuideLabelMode: improv ? 'degrees' : state.settings.scaleGuideLabelMode,
+          showKeyboardPanel: state.settings.inputMode === 'touch' || state.settings.showKeyboardPanel,
+        },
+      };
+      unlockSelectionLocks();
+      commitProgress(next);
+      setStreak(0);
+      if (!jumpTo) {
+        generateNextPhrase(next);
         return;
       }
-
-      const scaleRoots = resolveIncludedKeyRootsForScale(
-        progressRef.current.exerciseConfig.keySet,
-        progressRef.current.exerciseConfig.includedKeyRoots,
-        scalePrompt.scaleId,
-      );
-      if (scaleRoots.length <= 1) {
-        return;
-      }
-
-      const nextRoot = nextRootOnCircle(scalePrompt.tonic, scaleRoots, direction);
-      if (!nextRoot || nextRoot === scalePrompt.tonic) {
-        return;
-      }
-
-      generateSelectedPhrase(progressRef.current.exerciseConfig, {
-        tonicOverride: nextRoot,
-        progressionOverrideId: scalePrompt.scaleId,
-      });
-      return;
+    } else if (config !== previous) {
+      commitProgress({ ...state, exerciseConfig: config });
     }
 
-    const workingPhrase = phraseRef.current;
-    if (!workingPhrase) {
+    const exercises = practiceExercises(config, state);
+    const roots = practiceRoots(config, phraseRef.current?.lane, scalePrompt?.scaleId);
+    const block = list === 'blocks' && jumpTo
+      ? practiceBlocks(config, exercises).find(item => item.id === jumpTo)
+      : undefined;
+    if (list === 'blocks') setPreferredBlock(block?.id);
+    const requestedExercise = list === 'scales' || list === 'progressions' ? jumpTo : block?.exercises[0];
+    const exercise = requestedExercise ?? (currentExercise && exercises.includes(currentExercise) ? currentExercise : exercises[0]);
+    const tonic = list === 'keys' && jumpTo ? jumpTo
+      : currentTonic && roots.some(root => root === currentTonic) ? currentTonic : roots[0];
+
+    if (!exercise || !tonic) {
+      resetPracticeSurface(null);
       return;
     }
-
-    const allowedRoots = resolveIncludedKeyRootsForLane(
-      progressRef.current.exerciseConfig.keySet,
-      progressRef.current.exerciseConfig.includedKeyRoots,
-      workingPhrase.lane,
-    );
-    if (allowedRoots.length <= 1) {
+    if (!modeChanged && exercise === currentExercise && tonic === currentTonic) {
+      if (scalePrompt && edit) setScalePromptOverrides({ scaleId: scalePrompt.scaleId, tonic });
       return;
     }
-
-    const nextRoot = nextRootOnCircle(workingPhrase.tonic, allowedRoots, direction);
-    if (!nextRoot || nextRoot === workingPhrase.tonic) {
-      return;
-    }
-
-    const firstToken = workingPhrase.events[0]
-      ? workingPhrase.tokensById[workingPhrase.events[0].chordTokenId]
-      : null;
-    generateSelectedPhrase(progressRef.current.exerciseConfig, {
-      tonicOverride: nextRoot,
-      progressionOverrideId: workingPhrase.progressionId,
+    const current = phraseRef.current;
+    const firstToken = current?.events[0] ? current.tokensById[current.events[0].chordTokenId] : null;
+    generateSelectedPhrase(config, {
+      tonicOverride: tonic,
+      progressionOverrideId: exercise,
       voicingFamilyOverride: firstToken?.voicingFamily,
     });
-  }, [generateSelectedPhrase, scalePrompt]);
+  }, [commitProgress, currentExercise, currentTonic, generateNextPhrase, generateSelectedPhrase, resetPracticeSurface, scalePrompt, unlockSelectionLocks]);
 
-  const stepCurrentExercise = useCallback((direction: 'forward' | 'backward') => {
-    if (progressRef.current.exerciseConfig.mode === 'scale') {
-      if (!scalePrompt) {
-        return;
-      }
-
-      const scaleIds = [...new Set(
-        listPlayableScaleTargets(progressRef.current.exerciseConfig)
-          .filter((target) => target.tonic === scalePrompt.tonic)
-          .map((target) => target.scaleId),
-      )];
-      if (scaleIds.length <= 1) {
-        return;
-      }
-
-      const currentIndex = scaleIds.indexOf(scalePrompt.scaleId);
-      const directionOffset = direction === 'forward' ? 1 : -1;
-      const baseIndex = currentIndex >= 0 ? currentIndex : 0;
-      const nextIndex = (baseIndex + directionOffset + scaleIds.length) % scaleIds.length;
-      const nextScaleId = scaleIds[nextIndex];
-      if (!nextScaleId || nextScaleId === scalePrompt.scaleId) {
-        return;
-      }
-
-      generateSelectedPhrase(progressRef.current.exerciseConfig, {
-        tonicOverride: scalePrompt.tonic,
-        progressionOverrideId: nextScaleId,
-      });
-      return;
-    }
-
-    const workingPhrase = phraseRef.current;
-    if (!workingPhrase) {
-      return;
-    }
-
-    const progressionIds = playableProgressionIds(progressRef.current.exerciseConfig, progressRef.current);
-    if (progressionIds.length <= 1) {
-      return;
-    }
-
-    const currentIndex = progressionIds.indexOf(workingPhrase.progressionId);
-    const directionOffset = direction === 'forward' ? 1 : -1;
-    const baseIndex = currentIndex >= 0 ? currentIndex : 0;
-    const nextIndex = (baseIndex + directionOffset + progressionIds.length) % progressionIds.length;
-    const nextProgressionId = progressionIds[nextIndex];
-    if (!nextProgressionId || nextProgressionId === workingPhrase.progressionId) {
-      return;
-    }
-
-    const firstToken = workingPhrase.events[0]
-      ? workingPhrase.tokensById[workingPhrase.events[0].chordTokenId]
-      : null;
-    generateSelectedPhrase(progressRef.current.exerciseConfig, {
-      tonicOverride: workingPhrase.tonic,
-      progressionOverrideId: nextProgressionId,
-      voicingFamilyOverride: firstToken?.voicingFamily,
-    });
-  }, [generateSelectedPhrase, scalePrompt]);
-
-  const selectCurrentExercise = useCallback((progressionId: string) => {
-    if (progressRef.current.exerciseConfig.mode === 'scale') {
-      if (!scalePrompt || progressionId === scalePrompt.scaleId) {
-        return;
-      }
-
-      generateSelectedPhrase(progressRef.current.exerciseConfig, {
-        tonicOverride: scalePrompt.tonic,
-        progressionOverrideId: progressionId,
-      });
-      return;
-    }
-
-    const workingPhrase = phraseRef.current;
-    if (!workingPhrase || progressionId === workingPhrase.progressionId) {
-      return;
-    }
-
-    const firstToken = workingPhrase.events[0]
-      ? workingPhrase.tokensById[workingPhrase.events[0].chordTokenId]
-      : null;
-    generateSelectedPhrase(progressRef.current.exerciseConfig, {
-      tonicOverride: workingPhrase.tonic,
-      progressionOverrideId: progressionId,
-      voicingFamilyOverride: firstToken?.voicingFamily,
-    });
-  }, [generateSelectedPhrase, scalePrompt]);
+  const stepPractice = useCallback((list: PracticeList, direction: 'forward' | 'backward') => {
+    const options = list === 'keys' ? allowedRoots : list === 'blocks' ? blocks.map(block => block.id) : selectedExercises;
+    const current = list === 'keys' ? currentTonic : list === 'blocks' ? activeBlock?.id : currentExercise;
+    const next = stepInSet(options, current, direction);
+    if (next && next !== current) navigatePractice(list, next);
+  }, [activeBlock, allowedRoots, blocks, currentExercise, currentTonic, navigatePractice, selectedExercises]);
 
   useEffect(() => {
     if (progress.exerciseConfig.mode === 'scale') {
@@ -1368,17 +1145,24 @@ export default function App() {
   }, [phrase, scalePrompt, generateNextPhrase, playableScaleTargetCount, potentialProgressionCount, progress.exerciseConfig.mode]);
 
   const finishPhrase = useCallback((workingProgress: ProgressState, targetPhrase: Phrase) => {
+    const resume = (state: ProgressState) => {
+      if (targetPhrase.selection === 'progress' && state.exerciseConfig.mode !== modeBeforeReview.current) {
+        state = { ...state, exerciseConfig: { ...state.exerciseConfig, mode: modeBeforeReview.current } };
+        commitProgress(state);
+      }
+      metronomeRef.current.stop();
+      setIsRunning(false);
+      isRunningRef.current = false;
+      pendingAdvanceRef.current = null;
+      generateNextPhrase(state);
+    };
     const attempts = phraseAttemptHistoryRef.current;
     const successes = attempts.filter((attempt) => attempt.success).length;
     const accuracy = attempts.length > 0 ? successes / attempts.length : 0;
     const medianTransitionLatencyMs = median(attempts.map((attempt) => attempt.latencyMs));
 
     if (progressRef.current.settings.practiceTrackingMode !== 'test') {
-      metronomeRef.current.stop();
-      setIsRunning(false);
-      isRunningRef.current = false;
-      pendingAdvanceRef.current = null;
-      generateNextPhrase(workingProgress);
+      resume(workingProgress);
       return;
     }
 
@@ -1398,11 +1182,7 @@ export default function App() {
     next = unlockResult.progress;
 
     commitProgress(next);
-    metronomeRef.current.stop();
-    setIsRunning(false);
-    isRunningRef.current = false;
-    pendingAdvanceRef.current = null;
-    generateNextPhrase(next);
+    resume(next);
   }, [commitProgress, generateNextPhrase]);
 
   const commitPendingAdvanceIfReady = useCallback((nowMs: number, triggerMessage?: ParsedMidiMessage): boolean => {
@@ -1848,7 +1628,8 @@ export default function App() {
   }, [beatOffsetForEvent, commitProgress, finishPhrase, inputMode, practiceCountsTowardProgress, updateCurrentEventIndex]);
 
   const handleNoteMessage = useCallback((message: ParsedMidiMessage) => {
-    if (playInputNotes) {
+    const settings = progressRef.current.settings;
+    if (settings.inputMode === 'midi' ? midiPlaybackRef.current : settings.playInputNotes) {
       if (message.type === 'note_on') {
         ensureInstrumentPlayer();
         previewRef.current.playInputNote(message.noteNumber);
@@ -1934,7 +1715,6 @@ export default function App() {
       submitAttempt(readySubmission.notes, readySubmission.timestamp, readySubmission.reason);
     }
   }, [
-    playInputNotes,
     ensureInstrumentPlayer,
     generateNextPhrase,
     screen,
@@ -2053,20 +1833,56 @@ export default function App() {
     });
   }, []);
 
+  const listenForMidi = !!window.mmmMidi || inputMode === 'midi';
+  const connectedKeyboard = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (inputMode !== 'midi') {
+    if (!listenForMidi) {
       midiControllerRef.current?.disconnect();
       midiControllerRef.current = null;
       return;
     }
 
     const midiController = new MidiAccessController({
+      onPanic: () => {
+        if (progressRef.current.settings.inputMode !== 'midi') return;
+        pendingAdvanceRef.current = null;
+        captureRef.current.clear();
+        scaleCaptureRef.current.clear();
+        previewRef.current.stopInputNotes();
+        previewRef.current.setSustain(false);
+        reconcileCarryoverDisplay();
+        setMidiNotes(new Set());
+      },
       onMessage: (message) => {
         if (progressRef.current.settings.inputMode === 'midi') {
           noteMessageRef.current(message);
         }
       },
-      onStateChange: setMidiState,
+      onStateChange: state => {
+        setMidiState(state);
+        const previous = connectedKeyboard.current;
+        connectedKeyboard.current = state.activeInputId;
+        if (previous !== state.activeInputId) setPlayMidiNotes(false);
+        if (!window.mmmMidi) return;
+        const keyboard = state.inputs.find(item => item.id === state.activeInputId && item.transport === 'local');
+        const current = progressRef.current;
+        const mode = current.settings.inputMode;
+        // Only change modes on an attachment edge, so manual Touch stays selected.
+        if ((mode === 'touch' || mode === 'midi') && keyboard && previous !== keyboard.id) {
+          previewRequestIdRef.current++;
+          if (instrumentPreviewTimeoutRef.current !== null) {
+            window.clearTimeout(instrumentPreviewTimeoutRef.current);
+            instrumentPreviewTimeoutRef.current = null;
+          }
+          previewRef.current.stopInputNotes();
+          previewRef.current.setSustain(false);
+          previewRef.current.stop();
+          metronomeRef.current.stop();
+          commitProgress({ ...current, settings: { ...current.settings, inputMode: 'midi', metronomeEnabled: false } });
+        } else if (mode === 'midi' && previous !== null && !state.ready) {
+          commitProgress({ ...current, settings: { ...current.settings, inputMode: 'touch', showKeyboardPanel: true } });
+        }
+      },
     });
     midiControllerRef.current = midiController;
     void midiController.initialize(midiInputId);
@@ -2075,7 +1891,7 @@ export default function App() {
       midiController.disconnect();
       midiControllerRef.current = null;
     };
-  }, [inputMode, midiInputId]);
+  }, [listenForMidi, midiInputId, reconcileCarryoverDisplay, commitProgress, setPlayMidiNotes]);
 
   useEffect(() => {
     if (inputMode !== 'mic') {
@@ -2091,7 +1907,8 @@ export default function App() {
     micControllerRef.current = micController;
 
     void (async () => {
-      if (micEnabled || (await microphonePermissionGranted())) {
+      const granted = micEnabled || await microphonePermissionGranted();
+      if (granted && micControllerRef.current === micController) {
         void micController.start();
       }
     })();
@@ -2119,7 +1936,7 @@ export default function App() {
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)) {
+      if (event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target) || document.querySelector('[aria-modal="true"]')) {
         return;
       }
 
@@ -2236,6 +2053,7 @@ export default function App() {
   useEffect(() => {
     if (!playInputNotes) {
       previewRef.current.stopInputNotes();
+      previewRef.current.setSustain(false);
     }
   }, [playInputNotes]);
 
@@ -2306,14 +2124,14 @@ export default function App() {
         tempo: progressRef.current.settings.tempo,
       });
     } else if (phrase) {
-      await previewRef.current.playPhrase(phrase, { withMetronome: true });
+      await previewRef.current.playPhrase(phrase, { withMetronome: progressRef.current.settings.metronomeEnabled });
     }
 
     if (previewRequestIdRef.current !== requestId) {
       return;
     }
 
-    if (shouldResumeMetronome) {
+    if (shouldResumeMetronome && isRunningRef.current && progressRef.current.settings.metronomeEnabled) {
       await metronomeRef.current.start(progressRef.current.settings.tempo, {
         beatOffsetBeats: currentMetronomeBeatOffset(),
       });
@@ -2336,6 +2154,7 @@ export default function App() {
     commitProgress(next);
 
     if (!enabled) {
+      previewRef.current.stop();
       metronomeRef.current.stop();
       return;
     }
@@ -2365,21 +2184,17 @@ export default function App() {
       settings: {
         ...progressRef.current.settings,
         practiceTrackingMode: nextPracticeTrackingMode,
-        metronomeEnabled: nextPracticeTrackingMode === 'test'
-          ? true
-          : progressRef.current.settings.metronomeEnabled,
       },
     };
 
     commitProgress(next);
-    if (nextPracticeTrackingMode === 'test' && isRunningRef.current) {
-      void metronomeRef.current.start(next.settings.tempo, {
-        beatOffsetBeats: currentMetronomeBeatOffset(),
-      });
-    }
-  }, [commitProgress, currentMetronomeBeatOffset]);
+  }, [commitProgress]);
 
   const togglePlayInputNotes = useCallback(() => {
+    if (progressRef.current.settings.inputMode === 'midi') {
+      setPlayMidiNotes(!midiPlaybackRef.current);
+      return;
+    }
     const next = {
       ...progressRef.current,
       settings: {
@@ -2393,7 +2208,7 @@ export default function App() {
     if (!next.settings.playInputNotes) {
       previewRef.current.stopInputNotes();
     }
-  }, [commitProgress]);
+  }, [commitProgress, setPlayMidiNotes]);
 
   const selectInstrument = useCallback((instrument: InstrumentId) => {
     commitProgress({
@@ -2423,6 +2238,25 @@ export default function App() {
     }, 1500);
   }, [ensureInstrumentPlayer]);
 
+  const hearInterval = (root: string) => {
+    unlockAudio();
+    const player = ensureInstrumentPlayer();
+    const tonic = pitchClassToSemitone(currentTonic ?? 'C');
+    const from = (tonic > 6 ? 48 : 60) + tonic;
+    const to = from + (pitchClassToSemitone(root) - tonic + 12) % 12;
+    if (instrumentPreviewTimeoutRef.current !== null) window.clearTimeout(instrumentPreviewTimeoutRef.current);
+    player.releaseAll();
+    player.noteOn(from, 0.34);
+    instrumentPreviewTimeoutRef.current = window.setTimeout(() => {
+      player.noteOff(from);
+      player.noteOn(to, 0.34);
+      instrumentPreviewTimeoutRef.current = window.setTimeout(() => {
+        player.noteOff(to);
+        instrumentPreviewTimeoutRef.current = null;
+      }, 680);
+    }, 330);
+  };
+
   const changeVolume = useCallback((volume: number) => {
     commitProgress({
       ...progressRef.current,
@@ -2448,14 +2282,18 @@ export default function App() {
       return;
     }
 
+    setPlayMidiNotes(false);
+    previewRef.current.stopInputNotes();
+    previewRef.current.setSustain(false);
     commitProgress({
       ...progressRef.current,
       settings: {
         ...progressRef.current.settings,
         inputMode: mode,
+        showKeyboardPanel: mode === 'touch' || progressRef.current.settings.showKeyboardPanel,
       },
     });
-  }, [commitProgress]);
+  }, [commitProgress, setPlayMidiNotes]);
 
   const enableMicrophone = useCallback(() => {
     setMicEnabled(true);
@@ -2545,20 +2383,6 @@ export default function App() {
     };
 
     commitProgress(next);
-
-    setPhrase((previous) => {
-      if (!previous) {
-        return previous;
-      }
-      return {
-        ...previous,
-        tempo,
-      };
-    });
-
-    if (isRunningRef.current && next.settings.metronomeEnabled) {
-      metronomeRef.current.setTempo(tempo);
-    }
   }, [commitProgress]);
 
   const commitExerciseConfig = useCallback((
@@ -2610,142 +2434,6 @@ export default function App() {
     generateNextPhrase(next);
   }, [commitProgress, generateNextPhrase]);
 
-  const selectCurriculumPreset = useCallback((curriculumPresetId: ProgressState['exerciseConfig']['curriculumPresetId']) => {
-    commitExerciseConfig(
-      applyCurriculumPreset(progressRef.current.exerciseConfig, curriculumPresetId),
-      { resetVoicingSelection: true, resetLocks: true },
-    );
-  }, [commitExerciseConfig]);
-
-  const stepCurriculumPreset = useCallback((direction: 'forward' | 'backward') => {
-    if (CURRICULUM_PRESETS.length <= 1) {
-      return;
-    }
-
-    const currentIndex = CURRICULUM_PRESETS.findIndex(
-      (preset) => preset.id === progressRef.current.exerciseConfig.curriculumPresetId,
-    );
-    const nextPreset = CURRICULUM_PRESETS[cycleIndex(CURRICULUM_PRESETS.length, currentIndex, direction)];
-    if (!nextPreset) {
-      return;
-    }
-
-    selectCurriculumPreset(nextPreset.id);
-  }, [selectCurriculumPreset]);
-
-  const selectKeySet = useCallback((keySet: ProgressState['exerciseConfig']['keySet']) => {
-    commitExerciseConfig({
-      ...progressRef.current.exerciseConfig,
-      keySet,
-      includedKeyRoots: rootsForKeySet(keySet),
-    });
-  }, [commitExerciseConfig]);
-
-  const clearKeySet = useCallback(() => {
-    commitExerciseConfig({
-      ...progressRef.current.exerciseConfig,
-      keySet: 'custom',
-      includedKeyRoots: [],
-    });
-  }, [commitExerciseConfig]);
-
-  const selectCurrentKey = useCallback((root: string) => {
-    const currentPhrase = phraseRef.current;
-    const currentConfig = progressRef.current.exerciseConfig;
-    const scaleFallbackId = deriveScaleModeScaleIdsForContentBlocks(currentConfig.enabledContentBlockIds)[0] ?? null;
-    const includedRoots = currentConfig.mode === 'scale'
-      ? (() => {
-        const scaleId = scalePrompt?.scaleId ?? scaleFallbackId;
-        return scaleId
-          ? resolveIncludedKeyRootsForScale(currentConfig.keySet, currentConfig.includedKeyRoots, scaleId)
-          : resolveIncludedKeyRootsForLane(currentConfig.keySet, currentConfig.includedKeyRoots, currentConfig.lane);
-      })()
-      : resolveIncludedKeyRootsForLane(
-        currentConfig.keySet,
-        currentConfig.includedKeyRoots,
-        currentPhrase?.lane ?? currentConfig.lane,
-      );
-    const alreadyIncluded = includedRoots.includes(root);
-    const nextConfig: ProgressState['exerciseConfig'] = alreadyIncluded
-      ? currentConfig
-      : {
-        ...currentConfig,
-        keySet: 'custom',
-        includedKeyRoots: normalizeIncludedKeyRoots([...includedRoots, root]),
-      };
-    const firstToken = currentPhrase?.events[0]
-      ? currentPhrase.tokensById[currentPhrase.events[0].chordTokenId]
-      : null;
-
-    if (!alreadyIncluded) {
-      commitProgress({
-        ...progressRef.current,
-        exerciseConfig: nextConfig,
-      });
-    }
-
-    generateSelectedPhrase(nextConfig, {
-      tonicOverride: root,
-      progressionOverrideId: currentPhrase?.progressionId,
-      voicingFamilyOverride: firstToken?.voicingFamily,
-    });
-  }, [commitProgress, generateSelectedPhrase, scalePrompt?.scaleId]);
-
-  const selectMode = useCallback((mode: ProgressState['exerciseConfig']['mode']) => {
-    const desiredPracticeTrackingMode = mode === 'improvisation' ? 'play' : 'test';
-    const desiredScaleGuideLabelMode = mode === 'improvisation'
-      ? 'degrees'
-      : progressRef.current.settings.scaleGuideLabelMode;
-    const nextExerciseConfig = normalizeVoicingSelection({
-      ...progressRef.current.exerciseConfig,
-      mode,
-      selectedVoicings: mode === 'chord_flashcards'
-        ? [...FLASHCARD_DEFAULT_VOICINGS]
-        : progressRef.current.exerciseConfig.selectedVoicings,
-      guidedFlowMode: mode === 'guided'
-        ? 'targeting_improvement'
-        : progressRef.current.exerciseConfig.guidedFlowMode,
-      improvisationProgressionMode: mode === 'improvisation'
-        ? 'chained'
-        : progressRef.current.exerciseConfig.improvisationProgressionMode,
-      flashcardFlowMode: mode === 'chord_flashcards'
-        ? 'mixed_recall'
-        : progressRef.current.exerciseConfig.flashcardFlowMode,
-      scaleFlowMode: mode === 'scale'
-        ? 'mixed_recall'
-        : progressRef.current.exerciseConfig.scaleFlowMode,
-    }, false);
-    const next: ProgressState = {
-      ...progressRef.current,
-      exerciseConfig: nextExerciseConfig,
-      settings: {
-        ...progressRef.current.settings,
-        practiceTrackingMode: desiredPracticeTrackingMode,
-        scaleGuideLabelMode: desiredScaleGuideLabelMode,
-        metronomeEnabled: mode === 'chord_flashcards' || mode === 'scale'
-          ? false
-          : (desiredPracticeTrackingMode === 'test'
-            ? true
-            : progressRef.current.settings.metronomeEnabled),
-        showKeyboardPanel: mode === 'scale'
-          ? false
-          : progressRef.current.settings.showKeyboardPanel,
-      },
-    };
-
-    setScalePromptOverrides({});
-    unlockSelectionLocks();
-    commitProgress(next);
-    setStreak(0);
-    generateNextPhrase(next);
-
-    if (desiredPracticeTrackingMode === 'test' && mode !== 'chord_flashcards' && mode !== 'scale' && isRunningRef.current) {
-      void metronomeRef.current.start(next.settings.tempo, {
-        beatOffsetBeats: currentMetronomeBeatOffset(),
-      });
-    }
-  }, [commitProgress, currentMetronomeBeatOffset, generateNextPhrase, unlockSelectionLocks]);
-
   const stepExerciseMode = useCallback((direction: 'forward' | 'backward') => {
     const modes: ProgressState['exerciseConfig']['mode'][] = ['guided', 'improvisation', 'chord_flashcards', 'scale'];
     const currentIndex = modes.indexOf(progressRef.current.exerciseConfig.mode);
@@ -2754,19 +2442,26 @@ export default function App() {
       return;
     }
 
-    selectMode(nextMode);
-  }, [selectMode]);
+    const config = progressRef.current.exerciseConfig;
+    navigatePractice('blocks', undefined, {
+      order: config.enabledContentBlockIds,
+      reordered: false,
+      selected: config.enabledContentBlockIds,
+      options: { mode: nextMode },
+    });
+  }, [navigatePractice]);
 
   useEffect(() => {
     const handleNavigationKeyStep = (event: KeyboardEvent) => {
-      if (screen !== 'practice' || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)) {
+      if (screen !== 'practice' || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)
+        || document.querySelector('[aria-modal="true"]')) {
         return;
       }
 
       if (event.key === 'ArrowLeft') {
         event.preventDefault();
         if (!event.repeat) {
-          stepCurrentKey('counterclockwise');
+          stepPractice('keys', 'backward');
         }
         return;
       }
@@ -2774,7 +2469,7 @@ export default function App() {
       if (event.key === 'ArrowRight') {
         event.preventDefault();
         if (!event.repeat) {
-          stepCurrentKey('clockwise');
+          stepPractice('keys', 'forward');
         }
         return;
       }
@@ -2782,7 +2477,7 @@ export default function App() {
       if (event.key === ',') {
         event.preventDefault();
         if (!event.repeat) {
-          stepCurrentExercise('backward');
+          stepPractice(exerciseList, 'backward');
         }
         return;
       }
@@ -2790,7 +2485,7 @@ export default function App() {
       if (event.key === '.') {
         event.preventDefault();
         if (!event.repeat) {
-          stepCurrentExercise('forward');
+          stepPractice(exerciseList, 'forward');
         }
         return;
       }
@@ -2798,7 +2493,7 @@ export default function App() {
       if (event.key === '_') {
         event.preventDefault();
         if (!event.repeat) {
-          stepCurriculumPreset('backward');
+          stepPractice('blocks', 'backward');
         }
         return;
       }
@@ -2806,7 +2501,7 @@ export default function App() {
       if (event.key === '+') {
         event.preventDefault();
         if (!event.repeat) {
-          stepCurriculumPreset('forward');
+          stepPractice('blocks', 'forward');
         }
         return;
       }
@@ -2831,14 +2526,7 @@ export default function App() {
     return () => {
       window.removeEventListener('keydown', handleNavigationKeyStep);
     };
-  }, [screen, stepCurriculumPreset, stepCurrentExercise, stepCurrentKey, stepExerciseMode]);
-
-  const selectGuidedFlowMode = useCallback((guidedFlowMode: ProgressState['exerciseConfig']['guidedFlowMode']) => {
-    commitExerciseConfig({
-      ...progressRef.current.exerciseConfig,
-      guidedFlowMode,
-    });
-  }, [commitExerciseConfig]);
+  }, [screen, stepPractice, exerciseList, stepExerciseMode]);
 
   const selectRhythm = useCallback((rhythm: 'all' | typeof SPECIFIC_RHYTHM_IDS[number]) => {
     const nextRhythm = toggleRhythmSelection(progressRef.current.exerciseConfig.rhythm, rhythm);
@@ -2848,46 +2536,12 @@ export default function App() {
     }, { resetLocks: true });
   }, [commitExerciseConfig]);
 
-  const selectImprovisationProgressionMode = useCallback((
-    improvisationProgressionMode: ProgressState['exerciseConfig']['improvisationProgressionMode'],
-  ) => {
-    commitExerciseConfig({
-      ...progressRef.current.exerciseConfig,
-      improvisationProgressionMode,
-    });
-  }, [commitExerciseConfig]);
-
-  const selectFlashcardFlowMode = useCallback((
-    flashcardFlowMode: ProgressState['exerciseConfig']['flashcardFlowMode'],
-  ) => {
-    commitExerciseConfig({
-      ...progressRef.current.exerciseConfig,
-      flashcardFlowMode,
-    });
-  }, [commitExerciseConfig]);
-
-  const selectScaleFlowMode = useCallback((
-    scaleFlowMode: ProgressState['exerciseConfig']['scaleFlowMode'],
-  ) => {
-    commitExerciseConfig({
-      ...progressRef.current.exerciseConfig,
-      scaleFlowMode,
-    });
-  }, [commitExerciseConfig]);
-
   const selectImprovisationAdvanceMode = useCallback((
     improvisationAdvanceMode: ProgressState['exerciseConfig']['improvisationAdvanceMode'],
   ) => {
     commitExerciseConfig({
       ...progressRef.current.exerciseConfig,
       improvisationAdvanceMode,
-    });
-  }, [commitExerciseConfig]);
-
-  const setChainMovement = useCallback((chainMovement: number) => {
-    commitExerciseConfig({
-      ...progressRef.current.exerciseConfig,
-      chainMovement: Math.max(0, Math.min(100, Math.round(chainMovement))),
     });
   }, [commitExerciseConfig]);
 
@@ -2906,26 +2560,6 @@ export default function App() {
       ...progressRef.current.exerciseConfig,
       selectedVoicings: nextSelected,
     }, { resetLocks: true });
-  }, [commitExerciseConfig]);
-
-  const toggleCurriculumPreset = useCallback((curriculumPresetId: ProgressState['exerciseConfig']['curriculumPresetId']) => {
-    const currentConfig = progressRef.current.exerciseConfig;
-    const nextContentBlockIds = toggleCurriculumPresetContentBlocks(currentConfig, curriculumPresetId);
-    const matchedPresetId = exactCurriculumPresetIdForContentBlocks(nextContentBlockIds);
-    const derivedFamilies = deriveFamiliesForContentBlocks(nextContentBlockIds);
-    const matchedPreset = matchedPresetId ? getCurriculumPreset(matchedPresetId) : null;
-
-    commitExerciseConfig({
-      ...currentConfig,
-      curriculumPresetId: matchedPresetId ?? currentConfig.curriculumPresetId,
-      enabledContentBlockIds: nextContentBlockIds,
-      enabledScaleFamilyIds: matchedPreset
-        ? [...matchedPreset.enabledScaleFamilyIds]
-        : derivedFamilies.enabledScaleFamilyIds,
-      enabledProgressionFamilyTags: matchedPreset
-        ? [...matchedPreset.enabledProgressionFamilyTags]
-        : derivedFamilies.enabledProgressionFamilyTags,
-    }, { resetVoicingSelection: true, resetLocks: true });
   }, [commitExerciseConfig]);
 
   const toggleScaleFamily = useCallback((scaleFamilyId: ProgressState['exerciseConfig']['enabledScaleFamilyIds'][number]) => {
@@ -2991,9 +2625,9 @@ export default function App() {
   }, [currentEventIndex, phrase, progress.exerciseConfig, progress.settings]);
   const isFlashcardMode = progress.exerciseConfig.mode === 'chord_flashcards';
   const showFlashcardScaffolding = !isFlashcardMode || flashcardScaffoldingVisible;
-  const notationVisible = showFlashcardScaffolding;
+  const notationVisible = showFlashcardScaffolding || !phrase;
   const effectiveKeyboardVisible = isFlashcardMode
-    ? showFlashcardScaffolding
+    ? inputMode === 'touch' || showFlashcardScaffolding
     : progress.settings.showKeyboardPanel;
 
   const keyboardRange = useMemo(() => {
@@ -3003,94 +2637,23 @@ export default function App() {
     };
   }, []);
 
-  const allowedRoots = useMemo(() => {
-    if (progress.exerciseConfig.mode === 'scale') {
-      const fallbackScaleId = deriveScaleModeScaleIdsForContentBlocks(progress.exerciseConfig.enabledContentBlockIds)[0] ?? null;
-      const scaleId = scalePrompt?.scaleId ?? fallbackScaleId;
-      if (scaleId) {
-        return resolveIncludedKeyRootsForScale(
-          progress.exerciseConfig.keySet,
-          progress.exerciseConfig.includedKeyRoots,
-          scaleId,
-        );
-      }
-    }
-
-    return resolveIncludedKeyRootsForLane(
-      progress.exerciseConfig.keySet,
-      progress.exerciseConfig.includedKeyRoots,
-      phrase?.lane ?? progress.exerciseConfig.lane,
-    );
-  }, [
-    phrase?.lane,
-    progress.exerciseConfig.enabledContentBlockIds,
-    progress.exerciseConfig.includedKeyRoots,
-    progress.exerciseConfig.keySet,
-    progress.exerciseConfig.lane,
-    progress.exerciseConfig.mode,
-    scalePrompt?.scaleId,
-  ]);
-  const layoutOptionAvailability = useMemo(() => {
-    const config = progress.exerciseConfig;
-    const withConfig = (nextConfig: ProgressState['exerciseConfig']): boolean => countMatchingProgressions(nextConfig) > 0;
-
-    return {
-      presets: Object.fromEntries(CURRICULUM_PRESETS.map((preset) => [
-        preset.id,
-        withConfig({
-          ...config,
-          enabledContentBlockIds: toggleCurriculumPresetContentBlocks(config, preset.id),
-        }),
-      ])),
-    };
-  }, [progress.exerciseConfig]);
-  const exactCurriculumPresetId = useMemo(
-    () => exactCurriculumPresetIdForContentBlocks(progress.exerciseConfig.enabledContentBlockIds),
-    [progress.exerciseConfig.enabledContentBlockIds],
-  );
-  const curriculumPickerItems = useMemo(() => CURRICULUM_PRESETS.map((preset) => ({
-    id: preset.id,
-    label: preset.label,
-    description: preset.description,
-    selected: exactCurriculumPresetId === 'full_library'
-      ? preset.id === 'full_library'
-      : (preset.id !== 'full_library'
-        && preset.enabledContentBlockIds.every((blockId) => progress.exerciseConfig.enabledContentBlockIds.includes(blockId))),
-    disabled: !layoutOptionAvailability.presets[preset.id],
-  })), [exactCurriculumPresetId, layoutOptionAvailability.presets, progress.exerciseConfig.enabledContentBlockIds]);
-  const keySetPickerItems = useMemo(() => KEY_SET_OPTIONS.map((option) => ({
-    id: option.id,
-    label: option.label,
-    description: option.description,
-    selected: progress.exerciseConfig.keySet === option.id,
-  })), [progress.exerciseConfig.keySet]);
-  const currentScaleTonic = scalePrompt?.tonic ?? allowedRoots[0] ?? null;
   const scaleExercisePickerItems = useMemo<ExercisePickerItem[]>(() => {
-    if (!currentScaleTonic) {
-      return [];
-    }
-
-    const familyLabelById = new Map(SCALE_FAMILY_OPTIONS.map((family) => [family.id, family.label]));
-    const scaleIds = [...new Set(
-      listPlayableScaleTargets(progress.exerciseConfig)
-        .filter((target) => target.tonic === currentScaleTonic)
-        .map((target) => target.scaleId),
-    )];
-
-    return scaleIds.map((scaleId) => {
+    const familyLabels = new Map(SCALE_FAMILY_OPTIONS.map(option => [option.id, option.label]));
+    const targets = listPlayableScaleTargets({ ...progress.exerciseConfig, excludedScaleIds: [], skipped: undefined });
+    return [...new Set(targets.map(target => target.scaleId))].map(scaleId => {
       const option = getScaleOption(scaleId);
       return {
         id: scaleId,
         label: option.label,
-        subtitle: familyLabelById.get(option.familyId) ?? option.familyId,
-        masteryLabel: 'New',
-        detailLabel: `${currentScaleTonic} · ${progress.settings.staffClef === 'bass' ? 'LH' : 'RH'} · ${progress.exerciseConfig.scaleOctaveSpan} oct`,
+        subtitle: familyLabels.get(option.familyId) ?? option.familyId,
+        masteryLabel: progress.settings.staffClef === 'bass' ? 'LH' : 'RH',
+        detailLabel: `${progress.exerciseConfig.scaleOctaveSpan} oct`,
         mastered: false,
       };
     });
-  }, [currentScaleTonic, progress.exerciseConfig, progress.settings.staffClef]);
+  }, [progress.exerciseConfig, progress.settings.staffClef]);
   const availableProgressionIds = useMemo(
-    () => playableProgressionIds(progress.exerciseConfig, progress),
+    () => playableProgressionIds({ ...progress.exerciseConfig, excludedProgressionIds: [], skipped: undefined }, progress),
     [progress],
   );
   const hasCompatiblePracticeMaterial = progress.exerciseConfig.mode === 'scale'
@@ -3128,8 +2691,20 @@ export default function App() {
   if (screen === 'progress') {
     return (
       <ProgressScreen
-          progress={progress}
-          theme={resolvedTheme}
+        progress={progress}
+        theme={resolvedTheme}
+        onPractice={target => {
+          const state = progressRef.current;
+          const review = progressReview(state, target);
+          if (phraseRef.current?.selection !== 'progress') modeBeforeReview.current = state.exerciseConfig.mode;
+          unlockSelectionLocks();
+          setPreferredBlock(undefined);
+          setKeyboardTargetOverrideNotes(null);
+          setScreen('practice');
+          setStreak(0);
+          commitProgress({ ...state, exerciseConfig: { ...state.exerciseConfig, mode: 'guided' } });
+          resetPracticeSurface(review);
+        }}
         onBack={() => {
           setScreen('practice');
           setStreak(0);
@@ -3144,7 +2719,8 @@ export default function App() {
     <>
         <PracticeLayout
         exerciseMode={progress.exerciseConfig.mode}
-        curriculumLabel={activeCurriculumPreset?.label ?? 'Custom Curriculum'}
+        curriculumLabel={phrase?.selection === 'progress' ? 'Quick review'
+          : activeBlock ? getContentBlock(activeBlock.id)?.label ?? 'Curriculum' : 'Curriculum'}
         phrase={phrase}
         scalePrompt={scalePrompt}
         hasCompatiblePhrases={hasCompatiblePracticeMaterial}
@@ -3163,11 +2739,12 @@ export default function App() {
         midiState={midiState}
         micState={micState}
         inputMode={inputMode}
+        playInputNotes={playInputNotes}
         onTouchNoteOn={inputMode === 'touch' ? handleTouchNoteOn : undefined}
         onTouchNoteOff={inputMode === 'touch' ? handleTouchNoteOff : undefined}
         qwertyOctaveShift={qwertyOctaveShift}
         tempo={progress.settings.tempo}
-        keyboardTargetNotes={keyboardTargetNotes}
+        keyboardTargetNotes={showFlashcardScaffolding ? keyboardTargetNotes : []}
         flashcardAcceptedPitchClasses={flashcardAcceptedPitchClasses}
         chordTonePitchClasses={improvisationOverlay.chordTonePitchClasses}
         currentScalePitchClasses={improvisationOverlay.currentScalePitchClasses}
@@ -3188,33 +2765,25 @@ export default function App() {
         showFlashcardScaffolding={showFlashcardScaffolding}
         keyboardVisible={effectiveKeyboardVisible}
         metronomeEnabled={progress.settings.metronomeEnabled}
-        onTempoChange={setTempo}
+        onHearInterval={hearInterval}
         onToggleScaleGuideLabelMode={toggleScaleGuideLabelMode}
         onToggleCircleVisualizationMode={toggleCircleVisualizationMode}
-        canStepExercise={exercisePickerItems.length > 1 && Boolean(progress.exerciseConfig.mode === 'scale' ? scalePrompt : phrase)}
-        exercisePickerItems={exercisePickerItems}
-        includedKeysLabel={formatIncludedKeysLabel(allowedRoots)}
+        exercisePickerItems={exercisePickerItems.map(item => ({ ...item, skipped: skipped.includes(item.id) }))}
+        onSkipToday={() => {
+          if (!currentExercise || selectedExercises.length < 2) return;
+          const state = progressRef.current;
+          const next = { ...state, exerciseConfig: skipExercise(state.exerciseConfig, currentExercise, true) };
+          unlockSelectionLocks();
+          commitProgress(next);
+          generateNextPhrase(next);
+        }}
+        selectedExercises={selectedExercises}
         availableKeyRoots={allowedRoots}
-        keySetPickerItems={keySetPickerItems}
-        curriculumPickerItems={curriculumPickerItems}
-        guidedFlowMode={progress.exerciseConfig.guidedFlowMode}
-        improvisationProgressionMode={progress.exerciseConfig.improvisationProgressionMode}
-        flashcardFlowMode={progress.exerciseConfig.flashcardFlowMode}
-        scaleFlowMode={progress.exerciseConfig.scaleFlowMode}
-        chainMovement={progress.exerciseConfig.chainMovement}
-        onSelectExercise={selectCurrentExercise}
-        onSelectCurrentKey={selectCurrentKey}
-        onSelectKeySet={selectKeySet}
-        onClearKeySet={clearKeySet}
-        onSelectMode={selectMode}
-        onToggleCurriculumPreset={toggleCurriculumPreset}
-        onSelectGuidedFlowMode={selectGuidedFlowMode}
-        onSelectImprovisationProgressionMode={selectImprovisationProgressionMode}
-        onSelectFlashcardFlowMode={selectFlashcardFlowMode}
-        onSelectScaleFlowMode={selectScaleFlowMode}
-        onSetChainMovement={setChainMovement}
-        onStepExerciseBackward={() => stepCurrentExercise('backward')}
-        onStepExerciseForward={() => stepCurrentExercise('forward')}
+        config={progress.exerciseConfig}
+        activeBlockId={activeBlock?.id}
+        onEditSet={(list, edit) => navigatePractice(list, edit.jumpTo, edit)}
+        onStepExerciseBackward={() => stepPractice(exerciseList, 'backward')}
+        onStepExerciseForward={() => stepPractice(exerciseList, 'forward')}
         onToggleMetronome={toggleMetronome}
         onPlayReference={playReference}
         onOpenSettings={() => {
@@ -3230,18 +2799,25 @@ export default function App() {
         onDismissWalkthrough={dismissWalkthrough}
       />
 
+      {save.showRecovery && (
+        <div className="recovery-hint">
+          <p role="status">Older practice is saved on this device. Recover it in Settings → Account.</p>
+          <button type="button" onClick={save.dismissRecovery}>Dismiss</button>
+        </div>
+      )}
+
       {settingsOpen ? (
         <PracticeSettingsDrawer
           progress={progress}
+          playMidiNotes={playMidiNotes}
+          onTempoChange={setTempo}
+          onToggleMetronome={toggleMetronome}
           inputMode={inputMode}
           midiState={midiState}
           micState={micState}
           potentialProgressionCount={potentialProgressionCount}
           potentialPhraseVariants={potentialPhraseVariants}
-          authConfigured={isSupabaseConfigured()}
-          authEmail={authEmail}
-          authStatusText={authStatusText}
-          cloudSyncState={cloudSyncState}
+          account={client || save.hasLegacy ? { client, email: user?.email, ...save } : null}
           theme={theme}
           onSetTheme={setTheme}
           immersiveMode={progress.settings.immersiveMode}
@@ -3259,12 +2835,12 @@ export default function App() {
           initialSection={settingsSection}
           onClose={() => setSettingsOpen(false)}
           onOpenProgress={() => {
+            previewRequestIdRef.current++;
+            metronomeRef.current.stop();
+            previewRef.current.stop();
             setSettingsOpen(false);
             setScreen('progress');
           }}
-          onRequestEmailSignIn={requestEmailSignIn}
-          onSignOut={signOut}
-          onSyncNow={syncNow}
           onSelectRhythm={selectRhythm}
           onSelectImprovisationAdvanceMode={selectImprovisationAdvanceMode}
           onToggleSelectedVoicing={toggleSelectedVoicing}

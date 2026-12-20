@@ -161,8 +161,8 @@ function spelledMidiToVexKey(noteSpelling: string, midi: number): { key: string;
   };
 }
 
-function withAlpha(color: string, alpha: number): string {
-  return `color-mix(in srgb, ${color} ${Math.round(alpha * 100)}%, transparent)`;
+function noteInk(color: string, current: boolean): string {
+  return `color-mix(in srgb, ${color} ${current ? 78 : 58}%, var(--ink))`;
 }
 
 function unique<T>(items: T[]): T[] {
@@ -348,8 +348,8 @@ export function NotationStrip({
           const isCurrent = noteIndex === currentScaleNoteIndex;
           const noteColor = isCompleted
             ? notationCompletedInk
-            : (isCurrent ? intervalColor : withAlpha(intervalColor, 0.62));
-          staveNote.setStyle({ fillStyle: noteColor, strokeStyle: noteColor });
+            : noteInk(intervalColor, isCurrent);
+          staveNote.setStyle({ fillStyle: noteColor, strokeStyle: notationInk });
 
           renderedNotes.push({
             staveNote,
@@ -431,13 +431,7 @@ export function NotationStrip({
       const intervalColor = resolveTokenColor(
         intervalColorForTonicAndRoot(phrase.tonic, token.pitchClasses[0] ?? null),
       );
-      let eventColor = intervalColor;
-
-      if (isCompleted) {
-        eventColor = notationCompletedInk;
-      } else if (!isCurrent) {
-        eventColor = withAlpha(intervalColor, 0.62);
-      }
+      const eventColor = isCompleted ? notationCompletedInk : noteInk(intervalColor, isCurrent);
 
       const startAbsoluteBeat = ((event.bar - 1) * 4) + (event.beat - 1);
       const barSegments = splitDurationAcrossBars(startAbsoluteBeat, event.durationBeats);
@@ -562,7 +556,7 @@ export function NotationStrip({
           Dot.buildAndAttach([staveNote], { all: true });
         }
 
-        staveNote.setStyle({ fillStyle: segment.color, strokeStyle: segment.color });
+        staveNote.setStyle({ fillStyle: segment.color, strokeStyle: notationInk });
 
         renderedNotes.push({
           event: segment.event,
@@ -621,7 +615,7 @@ export function NotationStrip({
         }
         const xPos = entry.staveNote.getAbsoluteX() - 16;
         context.setFont(`${chordLabelFontSize(exerciseMode)}px ${CANVAS_SERIF_FONT}`);
-        context.setFillStyle(entry.eventColor);
+        context.setFillStyle(`color-mix(in srgb, ${entry.eventColor} 70%, var(--ink))`);
         context.fillText(displayMusicText(entry.token.symbol), xPos, chordLabelY);
       });
     }

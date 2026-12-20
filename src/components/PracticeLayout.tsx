@@ -1,50 +1,31 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useState } from 'react';
+import { BatteryIndicator } from './BatteryIndicator';
 import { getScaleOption } from '../content/scales';
+import { CONTENT_BLOCKS, getContentBlock } from '../content/curriculum';
+import { CIRCLE_OF_FIFTHS_CLOCKWISE } from '../content/keys';
+import { inPracticeOrder, type PracticeSetEdit } from '../lib/practiceSets';
+import { PracticePicker, type PickerItem } from './PracticePicker';
 import type { MicConnectionState } from '../lib/audio/micAccess';
 import type { MidiConnectionState } from '../lib/midi/midiAccess';
 import { intervalColorForTonicAndRoot } from '../lib/theory/intervalRing';
 import { displayMusicText } from '../lib/theory/noteUtils';
 import type {
   CircleVisualizationMode,
-  CurriculumPresetId,
   EvaluationResult,
   ExerciseMode,
-  KeySetId,
   Phrase,
   ScalePrompt,
 } from '../types/music';
-import type { InputMode } from '../types/progress';
+import type { ExerciseConfig, InputMode, PracticeList } from '../types/progress';
+import { PracticeInsight } from './PracticeInsight';
 import { CircleOfFifths } from './CircleOfFifths';
 import { NotationStrip } from './NotationStrip';
 import { PianoView } from './PianoView';
 import { QwertyView } from './QwertyView';
 import { WalkthroughBubble, type WalkthroughStep } from './WalkthroughBubble';
 
-interface ExercisePickerItem {
-  id: string;
-  label: string;
-  subtitle: string;
-  masteryLabel: string;
-  detailLabel: string;
-  mastered: boolean;
-}
-
-interface KeySetPickerItem {
-  id: KeySetId;
-  label: string;
-  description: string;
-  selected: boolean;
-}
-
-interface CurriculumPickerItem {
-  id: CurriculumPresetId;
-  label: string;
-  description: string;
-  selected: boolean;
-  disabled: boolean;
-}
-
 interface PracticeLayoutProps {
+  onSkipToday: () => void;
   exerciseMode: ExerciseMode;
   curriculumLabel: string;
   phrase: Phrase | null;
@@ -65,6 +46,7 @@ interface PracticeLayoutProps {
   midiState: MidiConnectionState;
   micState: MicConnectionState;
   inputMode: InputMode;
+  playInputNotes: boolean;
   onTouchNoteOn?: (midi: number, velocity: number) => void;
   onTouchNoteOff?: (midi: number) => void;
   qwertyOctaveShift: number;
@@ -82,31 +64,15 @@ interface PracticeLayoutProps {
   showFlashcardScaffolding: boolean;
   keyboardVisible: boolean;
   metronomeEnabled: boolean;
-  onTempoChange: (tempo: number) => void;
+  onHearInterval: (root: string) => void;
   onToggleScaleGuideLabelMode: () => void;
   onToggleCircleVisualizationMode: () => void;
-  canStepExercise: boolean;
-  exercisePickerItems: ExercisePickerItem[];
-  includedKeysLabel: string;
+  exercisePickerItems: PickerItem[];
+  selectedExercises: string[];
   availableKeyRoots: string[];
-  keySetPickerItems: KeySetPickerItem[];
-  curriculumPickerItems: CurriculumPickerItem[];
-  guidedFlowMode: 'random' | 'targeting_improvement' | 'musical_chaining';
-  improvisationProgressionMode: 'random' | 'targeting_improvement' | 'chained';
-  flashcardFlowMode: 'random' | 'targeting_improvement' | 'mixed_recall';
-  scaleFlowMode: 'random' | 'targeting_improvement' | 'mixed_recall';
-  chainMovement: number;
-  onSelectExercise: (progressionId: string) => void;
-  onSelectCurrentKey: (root: string) => void;
-  onSelectKeySet: (keySetId: KeySetId) => void;
-  onClearKeySet: () => void;
-  onSelectMode: (mode: ExerciseMode) => void;
-  onToggleCurriculumPreset: (presetId: CurriculumPresetId) => void;
-  onSelectGuidedFlowMode: (mode: 'random' | 'targeting_improvement' | 'musical_chaining') => void;
-  onSelectImprovisationProgressionMode: (mode: 'random' | 'targeting_improvement' | 'chained') => void;
-  onSelectFlashcardFlowMode: (mode: 'random' | 'targeting_improvement' | 'mixed_recall') => void;
-  onSelectScaleFlowMode: (mode: 'random' | 'targeting_improvement' | 'mixed_recall') => void;
-  onSetChainMovement: (chainMovement: number) => void;
+  config: ExerciseConfig;
+  activeBlockId?: string;
+  onEditSet: (list: PracticeList, edit: PracticeSetEdit) => void;
   onStepExerciseBackward: () => void;
   onStepExerciseForward: () => void;
   onToggleMetronome: () => void;
@@ -130,18 +96,6 @@ function ChevronRightIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="m9.5 5.5 6.5 6.5-6.5 6.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function MetronomeIcon({ enabled }: { enabled: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M7 20h10l-1.3-11H8.3L7 20Zm4.3-14 1.1-2h-1l-1.1 2H8.6L6.7 9h10.6l-1.9-3h-4.1Z" fill="currentColor" />
-      <path d="m12 11 2.2 5.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-      {!enabled ? (
-        <path d="M6 6 18 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-      ) : null}
     </svg>
   );
 }
@@ -171,9 +125,10 @@ function SettingsIcon() {
 
 /* Quality-mark digits (V7, ii7) render as real superscript figures. */
 function RomanFigures({ roman }: { roman: string }) {
-  const match = roman.match(/^(.*?)(\d+)$/);
+  const formatted = roman.replace(/^b/, '♭');
+  const match = formatted.match(/^(.*?)(\d+)$/);
   if (!match) {
-    return <>{roman}</>;
+    return <>{formatted}</>;
   }
 
   return (
@@ -185,7 +140,7 @@ function RomanFigures({ roman }: { roman: string }) {
 }
 
 function enDashProgression(label: string): string {
-  return label.split('-').join(' – ');
+  return label.split('-').map(roman => roman.replace(/^b/, '♭').replace(/7/g, '⁷')).join(' – ');
 }
 
 function timingBucketLabel(bucket: EvaluationResult['timingBucket']): string {
@@ -216,9 +171,9 @@ function FlashcardPrompt({
 }) {
   return (
     <article className={`flashcard-prompt ${revealed ? 'is-revealed' : ''}`.trim()}>
-      <p className="flashcard-prompt-caption">Play This Chord</p>
+      <p className="flashcard-prompt-caption">Play this chord</p>
       <strong>{displayMusicText(symbol)}</strong>
-      <span>{revealed ? 'Reference staff and keyboard revealed below.' : 'No notation hint until you miss.'}</span>
+      <span>{revealed ? 'Try again with the highlighted notes.' : 'Play from memory. A hint appears on a miss.'}</span>
     </article>
   );
 }
@@ -244,6 +199,7 @@ export function PracticeLayout({
   midiState,
   micState,
   inputMode,
+  playInputNotes,
   onTouchNoteOn,
   onTouchNoteOff,
   qwertyOctaveShift,
@@ -261,31 +217,16 @@ export function PracticeLayout({
   showFlashcardScaffolding,
   keyboardVisible,
   metronomeEnabled,
-  onTempoChange,
+  onHearInterval,
+  onSkipToday,
   onToggleScaleGuideLabelMode,
   onToggleCircleVisualizationMode,
-  canStepExercise,
   exercisePickerItems,
-  includedKeysLabel,
+  selectedExercises,
   availableKeyRoots,
-  keySetPickerItems,
-  curriculumPickerItems,
-  guidedFlowMode,
-  improvisationProgressionMode,
-  flashcardFlowMode,
-  scaleFlowMode,
-  chainMovement,
-  onSelectExercise,
-  onSelectCurrentKey,
-  onSelectKeySet,
-  onClearKeySet,
-  onSelectMode,
-  onToggleCurriculumPreset,
-  onSelectGuidedFlowMode,
-  onSelectImprovisationProgressionMode,
-  onSelectFlashcardFlowMode,
-  onSelectScaleFlowMode,
-  onSetChainMovement,
+  config,
+  activeBlockId,
+  onEditSet,
   onStepExerciseBackward,
   onStepExerciseForward,
   onToggleMetronome,
@@ -317,8 +258,7 @@ export function PracticeLayout({
   const showPerformanceStats = exerciseMode !== 'improvisation' && exerciseMode !== 'scale';
   const isFlashcardMode = exerciseMode === 'chord_flashcards';
   const isStandalonePromptMode = isFlashcardMode || isScaleMode;
-  const [tempoInput, setTempoInput] = useState(() => String(tempo));
-  const [openPicker, setOpenPicker] = useState<'exercise' | 'key' | 'content' | null>(null);
+  const [openPicker, setOpenPicker] = useState<'exercise' | 'key' | 'content' | 'lesson' | null>(null);
   const midiDeviceName = midiState.activeInputId
     ? midiState.inputs.find((input) => input.id === midiState.activeInputId)?.name ?? null
     : null;
@@ -343,80 +283,49 @@ export function PracticeLayout({
     : (circleVisualizationMode === 'chord_arrows'
       ? 'Chord view shown. Click staff to hide the circle of fifths.'
       : 'Circle of fifths hidden. Click staff to show Circle view.');
-  const currentKeyDisplay = scalePrompt?.tonic ?? phrase?.tonic ?? availableKeyRoots[0] ?? null;
-  const exercisePickerOpen = openPicker === 'exercise';
-  const keyPickerOpen = openPicker === 'key';
-  const contentPickerOpen = openPicker === 'content';
+  const currentKeyDisplay = scalePrompt?.tonic ?? phrase?.tonic;
+  const canStepExercise = selectedExercises.length > 1 && hasPrimaryPrompt;
+  const closePicker = () => setOpenPicker(null);
   const walkthroughActive = walkthroughStep !== null;
   const walkthroughMessage = walkthroughStep === 'exercise'
-    ? 'Click the progression to choose a different exercise. The chevrons step through what is available.'
+    ? 'Tap the exercise to choose and reorder your practice set. The arrows follow the checked items.'
     : walkthroughStep === 'key'
-      ? 'This is the current key and its signature. Click it to move around the circle of fifths.'
+      ? 'Tap the key to edit your key set or jump around the circle of fifths.'
       : walkthroughStep === 'content'
-        ? 'This line opens curriculum and practice mode.'
+        ? 'Choose a curriculum and a practice mode here.'
         : walkthroughStep === 'settings'
-          ? 'This opens the settings drawer: input, sound, practice, display, and account.'
+          ? 'Set your sound, tempo and practice preferences here. Open Why this? to explore the music.'
           : null;
   const walkthroughActionLabel = walkthroughStep === 'settings' ? 'Done' : 'Next';
-
-  useEffect(() => {
-    setTempoInput(String(tempo));
-  }, [tempo]);
-
-  useEffect(() => {
-    if ((!hasPrimaryPrompt || exercisePickerItems.length === 0) && openPicker === 'exercise') {
-      setOpenPicker(null);
-    }
-  }, [exercisePickerItems.length, hasPrimaryPrompt, openPicker]);
-
-  useEffect(() => {
-    if (walkthroughActive && openPicker) {
-      setOpenPicker(null);
-    }
-  }, [openPicker, walkthroughActive]);
-
-  useEffect(() => {
-    if (!openPicker) {
-      return undefined;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpenPicker(null);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [openPicker]);
-
-  const commitTempoInput = () => {
-    const trimmed = tempoInput.trim();
-    if (trimmed.length === 0) {
-      setTempoInput(String(tempo));
-      return;
-    }
-
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      setTempoInput(String(tempo));
-      return;
-    }
-
-    onTempoChange(parsed);
-  };
-
-  const stepTempo = (delta: number) => {
-    onTempoChange(tempo + delta);
-  };
 
   return (
     <section className="practice-screen">
       <header className="practice-topbar">
-        <span className="topbar-wordmark">
-          <span className="topbar-wordmark-full">Modal Muscle Memory</span>
-          <span className="topbar-wordmark-compact" aria-hidden="true">MMM</span>
-        </span>
+            <div className="walkthrough-anchor block-selector">
+              <button
+                type="button"
+                className={`topbar-nav-sub ${walkthroughStep === 'content' ? 'walkthrough-target' : ''}`.trim()}
+                onClick={() => {
+                  if (walkthroughActive) {
+                    return;
+                  }
+                  setOpenPicker('content');
+                }}
+                aria-label="Choose content" title="Curriculum and practice mode"
+              >
+                <span>{modeLabel} <span aria-hidden="true">⌄</span></span>
+                <strong>{curriculumLabel}{config.enabledContentBlockIds.length > 1 ? ` +${config.enabledContentBlockIds.length - 1}` : ''}</strong>
+              </button>
+              {walkthroughStep === 'content' && walkthroughMessage ? (
+                <WalkthroughBubble
+                  message={walkthroughMessage}
+                  actionLabel={walkthroughActionLabel}
+                  onAction={onAdvanceWalkthrough}
+                  onSkip={onDismissWalkthrough}
+                />
+              ) : null}
+            </div>
+
 
         <nav className="topbar-nav" aria-label="Exercise navigator">
           <button
@@ -442,7 +351,7 @@ export function PracticeLayout({
                     }
                     setOpenPicker('exercise');
                   }}
-                  disabled={!hasPrimaryPrompt || exercisePickerItems.length === 0}
+                  disabled={exercisePickerItems.length === 0}
                   aria-label="Choose current exercise"
                 >
                   {progressionSteps.map((step, index) => (
@@ -451,7 +360,7 @@ export function PracticeLayout({
                       <RomanFigures roman={step} />
                     </Fragment>
                   ))}
-                  {progressionSteps.length === 0 ? '—' : null}
+                  {progressionSteps.length === 0 ? (isScaleMode ? 'Choose scales' : 'Choose progressions') : null}
                 </button>
                 {walkthroughStep === 'exercise' && walkthroughMessage ? (
                   <WalkthroughBubble
@@ -475,7 +384,7 @@ export function PracticeLayout({
                   }}
                   aria-label="Choose current key"
                 >
-                  in {tonicLabel === '—' ? '—' : displayMusicText(tonicLabel)}
+                  {tonicLabel === '—' ? 'Key' : displayMusicText(tonicLabel)} <span aria-hidden="true">⌄</span>
                 </button>
                 {walkthroughStep === 'key' && walkthroughMessage ? (
                   <WalkthroughBubble
@@ -488,29 +397,6 @@ export function PracticeLayout({
               </div>
             </div>
 
-            <div className="walkthrough-anchor">
-              <button
-                type="button"
-                className={`topbar-nav-sub ${walkthroughStep === 'content' ? 'walkthrough-target' : ''}`.trim()}
-                onClick={() => {
-                  if (walkthroughActive) {
-                    return;
-                  }
-                  setOpenPicker('content');
-                }}
-                aria-label="Choose content"
-              >
-                {curriculumLabel} · {modeLabel}
-              </button>
-              {walkthroughStep === 'content' && walkthroughMessage ? (
-                <WalkthroughBubble
-                  message={walkthroughMessage}
-                  actionLabel={walkthroughActionLabel}
-                  onAction={onAdvanceWalkthrough}
-                  onSkip={onDismissWalkthrough}
-                />
-              ) : null}
-            </div>
           </div>
 
           <button
@@ -526,55 +412,16 @@ export function PracticeLayout({
         </nav>
 
         <div className="topbar-actions">
-          <div className="stepper" role="group" aria-label="Tempo in beats per minute">
-            <button
-              type="button"
-              className="stepper-button"
-              onClick={() => stepTempo(-1)}
-              aria-label="Slower tempo"
-              title="Slower tempo"
-            >
-              −
-            </button>
-            <input
-              className="stepper-value"
-              type="number"
-              min={40}
-              max={220}
-              value={tempoInput}
-              onFocus={(event) => event.currentTarget.select()}
-              onChange={(event) => setTempoInput(event.target.value)}
-              onBlur={commitTempoInput}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.currentTarget.blur();
-                }
-                if (event.key === 'Escape') {
-                  setTempoInput(String(tempo));
-                  event.currentTarget.blur();
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="stepper-button"
-              onClick={() => stepTempo(1)}
-              aria-label="Faster tempo"
-              title="Faster tempo"
-            >
-              +
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={metronomeEnabled ? 'Disable metronome' : 'Enable metronome'}
-            aria-pressed={metronomeEnabled}
-            onClick={onToggleMetronome}
-            title="Metronome"
-          >
-            <MetronomeIcon enabled={metronomeEnabled} />
+          <BatteryIndicator />
+          {metronomeEnabled && <button type="button" className="tempo-live" aria-label="Stop metronome"
+            title="Stop metronome" onClick={onToggleMetronome}>♩ {tempo}</button>}
+          <button type="button" className="open-lesson" aria-label="Why this?" title="Why this? Explore the circle of fifths"
+            disabled={!hasPrimaryPrompt} onClick={() => setOpenPicker('lesson')}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" stroke="currentColor" fill="none" strokeWidth="1.6" />
+              <circle cx="12" cy="3" r="2.2" fill="var(--signal)" />
+              <path d="M9 9a3 3 0 116 0c0 2-3 2-3 4M12 16v.2" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" />
+            </svg><span>Why this?</span>
           </button>
 
           <button
@@ -592,7 +439,7 @@ export function PracticeLayout({
             type="button"
             className="input-indicator"
             onClick={onOpenInputSettings}
-            aria-label={`Input ${inputLabel}. Open input settings`}
+            aria-label={`Input ${inputLabel}. ${inputMode === 'mic' ? '' : `Note playback ${playInputNotes ? 'on' : 'off'}. `}Open input settings`}
             title="Input settings"
           >
             <span className="input-dot" data-state={inputDotState} aria-hidden="true" />
@@ -639,250 +486,62 @@ export function PracticeLayout({
         </p>
       ) : <span aria-hidden="true" />}
 
-      {exercisePickerOpen ? (
-        <div className="exercise-picker-overlay" role="presentation" onClick={() => setOpenPicker(null)}>
-          <section
-            className="exercise-picker-window"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Choose exercise"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="exercise-picker-header">
-              <h3>Choose a progression</h3>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setOpenPicker(null)}
-                aria-label="Close exercise picker"
-                title="Close"
-              >
-                ×
-              </button>
-            </div>
-            <div className="exercise-picker-list">
-              {exercisePickerItems.map((item) => {
-                const selected = phrase?.progressionId === item.id;
+      {openPicker === 'lesson' && (
+        <PracticeInsight phrase={phrase} scalePrompt={scalePrompt} eventIndex={currentEventIndex}
+          activeNotes={activeNotes} onHearInterval={onHearInterval} onClose={closePicker}
+          canSkip={selectedExercises.length > 1 && selectedExercises.includes(scalePrompt?.scaleId ?? phrase?.progressionId ?? '')}
+          onSkip={onSkipToday} />
+      )}
+      {openPicker === 'exercise' && (
+        <PracticePicker
+          title={isScaleMode ? 'Scales' : 'Progressions'}
+          noun={isScaleMode ? 'scale' : 'progression'}
+          items={isScaleMode ? exercisePickerItems : exercisePickerItems.map(item => ({ ...item, label: enDashProgression(item.label) }))}
+          selected={exercisePickerItems.filter(item =>
+            !(isScaleMode ? config.excludedScaleIds as string[] : config.excludedProgressionIds)?.includes(item.id)
+          ).map(item => item.id)}
+          current={scalePrompt?.scaleId ?? phrase?.progressionId}
+          onClose={closePicker}
+          onSave={edit => onEditSet(isScaleMode ? 'scales' : 'progressions', edit)}
+        />
+      )}
 
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`picker-item ${selected ? 'is-selected' : ''} ${item.mastered ? 'is-mastered' : ''}`.trim()}
-                    onClick={() => {
-                      onSelectExercise(item.id);
-                      setOpenPicker(null);
-                    }}
-                  >
-                    <span className="picker-item-copy">
-                      <strong>{enDashProgression(item.label)}</strong>
-                      <span>{item.subtitle}</span>
-                    </span>
-                    <span className="picker-item-meta">
-                      <strong>{item.masteryLabel}</strong>
-                      <span>{item.detailLabel}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        </div>
-      ) : null}
+      {openPicker === 'key' && (
+        <PracticePicker
+          title="Keys"
+          noun="key"
+          items={inPracticeOrder(CIRCLE_OF_FIFTHS_CLOCKWISE, config.practiceOrder?.keys).map(id => ({
+            id, label: id === 'Gb' ? 'F♯ / G♭' : displayMusicText(id),
+          }))}
+          current={currentKeyDisplay}
+          selected={availableKeyRoots}
+          keyOptions={{ keySet: config.keySet, lane: phrase?.lane ?? config.lane, scaleId: scalePrompt?.scaleId }}
+          onClose={closePicker}
+          onSave={edit => onEditSet('keys', edit)}
+        />
+      )}
 
-      {keyPickerOpen ? (
-        <div className="exercise-picker-overlay" role="presentation" onClick={() => setOpenPicker(null)}>
-          <section
-            className="exercise-picker-window exercise-picker-window-wide exercise-picker-window-compact"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Choose current key"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="exercise-picker-header">
-              <h3>Choose current key</h3>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setOpenPicker(null)}
-                aria-label="Close key picker"
-                title="Close"
-              >
-                ×
-              </button>
-            </div>
-            <p className="settings-help">Click any tonic on the circle of fifths. Choosing a key outside the current set adds it automatically.</p>
-            <div className="exercise-picker-circle">
-              <CircleOfFifths
-                currentTonic={currentKeyDisplay}
-                currentChordRoot={null}
-                currentChordPitchClasses={[]}
-                visualizationMode={circleVisualizationMode === 'hidden' ? 'intervals' : circleVisualizationMode}
-                includedRoots={availableKeyRoots}
-                selectedTonic={phrase?.tonic ?? null}
-                onSelectRoot={onSelectCurrentKey}
-              />
-            </div>
-
-            <div className="exercise-picker-section-head">
-              <h3>Key Set</h3>
-              <button
-                type="button"
-                className="settings-potential-toggle"
-                onClick={onClearKeySet}
-                disabled={availableKeyRoots.length === 0}
-              >
-                Clear Key Set
-              </button>
-            </div>
-            <div className="picker-grid">
-              {keySetPickerItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`picker-cell ${item.selected ? 'is-selected' : ''}`.trim()}
-                  onClick={() => onSelectKeySet(item.id)}
-                  title={item.description}
-                >
-                  <strong>{item.label}</strong>
-                </button>
-              ))}
-            </div>
-            <p className="settings-help">Included keys: {includedKeysLabel}</p>
-          </section>
-        </div>
-      ) : null}
-
-      {contentPickerOpen ? (
-        <div className="exercise-picker-overlay" role="presentation" onClick={() => setOpenPicker(null)}>
-          <section
-            className="exercise-picker-window exercise-picker-window-wide exercise-picker-window-compact exercise-picker-window-content"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Choose content"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="exercise-picker-header">
-              <h3>Choose content</h3>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setOpenPicker(null)}
-                aria-label="Close content picker"
-                title="Close"
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="settings-row">
-              <span className="settings-row-label">Practice mode</span>
-              <div className="seg" role="group" aria-label="Practice mode">
-                {([
-                  ['guided', 'Guided'],
-                  ['improvisation', 'Improv'],
-                  ['chord_flashcards', 'Flashcards'],
-                  ['scale', 'Scale'],
-                ] as const).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className="seg-option"
-                    aria-pressed={exerciseMode === value}
-                    onClick={() => onSelectMode(value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="settings-row">
-              <span className="settings-row-label">Flow</span>
-              <div
-                className="seg"
-                role="group"
-                aria-label={exerciseMode === 'improvisation'
-                  ? 'Improvisation flow'
-                  : (exerciseMode === 'chord_flashcards'
-                    ? 'Flashcard flow'
-                    : (exerciseMode === 'scale' ? 'Scale flow' : 'Guided flow'))}
-              >
-                {exerciseMode === 'improvisation' ? (
-                  <>
-                    <button type="button" className="seg-option" aria-pressed={improvisationProgressionMode === 'random'} onClick={() => onSelectImprovisationProgressionMode('random')}>Random</button>
-                    <button type="button" className="seg-option" aria-pressed={improvisationProgressionMode === 'targeting_improvement'} onClick={() => onSelectImprovisationProgressionMode('targeting_improvement')}>Improvement</button>
-                    <button type="button" className="seg-option" aria-pressed={improvisationProgressionMode === 'chained'} onClick={() => onSelectImprovisationProgressionMode('chained')}>Chained</button>
-                  </>
-                ) : exerciseMode === 'chord_flashcards' ? (
-                  <>
-                    <button type="button" className="seg-option" aria-pressed={flashcardFlowMode === 'random'} onClick={() => onSelectFlashcardFlowMode('random')}>Random</button>
-                    <button type="button" className="seg-option" aria-pressed={flashcardFlowMode === 'targeting_improvement'} onClick={() => onSelectFlashcardFlowMode('targeting_improvement')}>Improvement</button>
-                    <button type="button" className="seg-option" aria-pressed={flashcardFlowMode === 'mixed_recall'} onClick={() => onSelectFlashcardFlowMode('mixed_recall')}>Mixed Recall</button>
-                  </>
-                ) : exerciseMode === 'scale' ? (
-                  <>
-                    <button type="button" className="seg-option" aria-pressed={scaleFlowMode === 'random'} onClick={() => onSelectScaleFlowMode('random')}>Random</button>
-                    <button type="button" className="seg-option" aria-pressed={scaleFlowMode === 'targeting_improvement'} onClick={() => onSelectScaleFlowMode('targeting_improvement')}>Improvement</button>
-                    <button type="button" className="seg-option" aria-pressed={scaleFlowMode === 'mixed_recall'} onClick={() => onSelectScaleFlowMode('mixed_recall')}>Mixed Recall</button>
-                  </>
-                ) : (
-                  <>
-                    <button type="button" className="seg-option" aria-pressed={guidedFlowMode === 'random'} onClick={() => onSelectGuidedFlowMode('random')}>Random</button>
-                    <button type="button" className="seg-option" aria-pressed={guidedFlowMode === 'targeting_improvement'} onClick={() => onSelectGuidedFlowMode('targeting_improvement')}>Improvement</button>
-                    <button type="button" className="seg-option" aria-pressed={guidedFlowMode === 'musical_chaining'} onClick={() => onSelectGuidedFlowMode('musical_chaining')}>Chained</button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <div className="settings-row">
-                <span className="settings-row-label">Motion</span>
-                <span className="settings-row-value">{chainMovement}% moving</span>
-              </div>
-              <input
-                className="settings-range"
-                type="range"
-                min={0}
-                max={100}
-                step={1}
-                value={chainMovement}
-                onChange={(event) => onSetChainMovement(Number(event.target.value))}
-                aria-label={exerciseMode === 'improvisation'
-                  ? 'Improvisation flow motion'
-                  : (exerciseMode === 'chord_flashcards'
-                    ? 'Flashcard flow motion'
-                    : (exerciseMode === 'scale' ? 'Scale flow motion' : 'Guided flow motion'))}
-              />
-              <div className="settings-range-labels" aria-hidden="true">
-                <span>Repetitive</span>
-                <span>Moving</span>
-              </div>
-              <p className="settings-help">Repetitive repeats recent or weak material more often. Moving prefers less recent progressions and exits short loops sooner.</p>
-            </div>
-
-            <div>
-              <h3>Curriculum</h3>
-              <p className="settings-help">Select one or more curriculum groups. Selecting the full set collapses to Full Library.</p>
-              <div className="settings-lane-grid">
-                {curriculumPickerItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`settings-lane-card ${item.selected ? 'is-selected' : ''}`.trim()}
-                    disabled={item.disabled}
-                    onClick={() => onToggleCurriculumPreset(item.id)}
-                  >
-                    <strong>{item.label}</strong>
-                    <span>{item.description}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
-        </div>
-      ) : null}
+      {openPicker === 'content' && (
+        <PracticePicker
+          title="Curriculum"
+          noun="block"
+          items={inPracticeOrder(CONTENT_BLOCKS.map(block => block.id), config.practiceOrder?.blocks).map(id => {
+            const block = getContentBlock(id)!;
+            const empty = isScaleMode
+              ? block.scaleModeScaleIds.every(scale => config.excludedScaleIds?.includes(scale))
+              : block.progressionIds.every(progression => config.excludedProgressionIds?.includes(progression));
+            return {
+              id, label: block.label, subtitle: block.description,
+              unavailable: empty ? `No ${isScaleMode ? 'scales' : 'progressions'} checked in this block.` : undefined,
+            };
+          })}
+          selected={config.enabledContentBlockIds}
+          current={activeBlockId}
+          options={config}
+          onClose={closePicker}
+          onSave={edit => onEditSet('blocks', edit)}
+        />
+      )}
 
       {walkthroughActive ? <div className="walkthrough-overlay" aria-hidden="true" /> : null}
 
@@ -906,7 +565,13 @@ export function PracticeLayout({
           {isFlashcardMode && currentToken ? (
             <FlashcardPrompt symbol={currentToken.symbol} revealed={showFlashcardScaffolding} />
           ) : null}
-          {notationVisible ? (
+          {!hasPrimaryPrompt && exercisePickerItems.length > 0 && !selectedExercises.length ? (
+            <div className="notation-strip empty">
+              <button type="button" className="primary" onClick={() => setOpenPicker('exercise')}>
+                {isScaleMode ? 'Choose scales' : 'Choose progressions'}
+              </button>
+            </div>
+          ) : notationVisible ? (
             <NotationStrip
               phrase={phrase}
               scalePrompt={scalePrompt}
@@ -929,6 +594,9 @@ export function PracticeLayout({
               currentChordRoot={currentToken?.pitchClasses[0] ?? null}
               currentChordPitchClasses={currentToken?.pitchClasses ?? []}
               visualizationMode={circleVisualizationMode}
+              symbol={currentToken?.symbol}
+              activeNotes={activeNotes}
+              onHearInterval={onHearInterval}
             />
           </aside>
         ) : null}

@@ -39,6 +39,7 @@ export class Metronome {
   private volumeDb = 0;
 
   private repeatId: number | null = null;
+  private runId = 0;
 
   private prepared = false;
 
@@ -54,7 +55,6 @@ export class Metronome {
 
     // Context unlock is handled synchronously by audioUnlock in the gesture
     // path; clicks scheduled while suspended start once the context runs.
-    Tone.Transport.cancel(0);
     this.out = new Tone.Volume(this.volumeDb).toDestination();
     this.synth = new Tone.MembraneSynth({
       pitchDecay: 0.01,
@@ -96,7 +96,7 @@ export class Metronome {
     return new Promise<void>((resolve) => {
       let beat = 0;
       this.repeatId = Tone.Transport.scheduleRepeat((time) => {
-        this.synth?.triggerAttackRelease(clickPitchForBeat(beat), '16n', time);
+        this.synth?.triggerAttackRelease(clickPitchForBeat(beat), '16n', time, 0.26);
         onBeat?.(beat + 1);
         beat += 1;
         if (beat >= totalBeats) {
@@ -114,9 +114,10 @@ export class Metronome {
   }
 
   async start(tempo: number, options: MetronomeStartOptions = {}): Promise<void> {
+    const runId = ++this.runId;
     await this.prepare();
     const Tone = this.tone;
-    if (!Tone) {
+    if (!Tone || this.runId !== runId) {
       return;
     }
 
@@ -127,7 +128,7 @@ export class Metronome {
     const { nextQuarterIndex, startDelayBeats } = metronomePhaseForBeatOffset(options.beatOffsetBeats);
     let quarterIndex = nextQuarterIndex;
     this.repeatId = Tone.Transport.scheduleRepeat((time) => {
-      this.synth?.triggerAttackRelease(clickPitchForBeat(quarterIndex), '16n', time);
+      this.synth?.triggerAttackRelease(clickPitchForBeat(quarterIndex), '16n', time, 0.26);
       options.onBeat?.(quarterIndex + 1);
       quarterIndex += 1;
     }, '4n', (startDelayBeats * 60) / tempo);
@@ -142,6 +143,7 @@ export class Metronome {
   }
 
   stop(): void {
+    this.runId++;
     const Tone = this.tone;
     if (!Tone) {
       return;

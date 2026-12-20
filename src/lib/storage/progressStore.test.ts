@@ -1,12 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import {
   createDefaultProgressState,
+  dismissLegacyRecovery,
+  legacyProgress,
+  legacyRecoveryState,
   loadProgressState,
   pushSession,
   saveProgressState,
+  storedProgress,
 } from './progressStore';
 
+const LEGACY_KEY = 'modal-muscle-memory-progress';
+const GUEST_KEY = LEGACY_KEY + ':guest';
+
 describe('progressStore', () => {
+  it('isolates earlier shared saves from guest and account storage without modifying the original', () => {
+    const raw = JSON.stringify({ schemaVersion: 9, settings: { tempo: 119, volume: 0.8 } });
+    localStorage.setItem(LEGACY_KEY, raw);
+    expect(legacyRecoveryState()).toEqual({ hasLegacy: true, showRecovery: true });
+    expect(storedProgress()).toBeNull();
+    expect(storedProgress('one')).toBeNull();
+    expect(loadProgressState().settings.tempo).toBe(78);
+    expect(loadProgressState('one').settings.tempo).toBe(78);
+    const fresh = createDefaultProgressState();
+    fresh.settings.tempo = 126;
+    saveProgressState(fresh);
+    saveProgressState(fresh, 'one');
+    expect(JSON.parse(localStorage.getItem(GUEST_KEY)!).settings.tempo).toBe(126);
+    dismissLegacyRecovery();
+    expect(legacyRecoveryState()).toEqual({ hasLegacy: true, showRecovery: false });
+    expect(legacyProgress()?.settings).toMatchObject({ tempo: 119, volume: 0.4 });
+    expect(localStorage.getItem(LEGACY_KEY)).toBe(raw);
+  });
+
   it('uses whole and half notes as the default rhythm filter', () => {
     const progress = createDefaultProgressState();
 
@@ -18,13 +44,14 @@ describe('progressStore', () => {
     expect(progress.settings.inputMode).toBe('touch');
     expect(progress.settings.playInputNotes).toBe(true);
     expect(progress.settings.instrument).toBe('upright');
-    expect(progress.settings.volume).toBe(0.8);
-    expect(progress.settings.metronomeVolume).toBe(0.6);
+    expect(progress.settings.volume).toBe(0.4);
+    expect(progress.settings.metronomeVolume).toBe(0.15);
+    expect(progress.settings.metronomeEnabled).toBe(false);
   });
 
   it('normalizes and clamps the sound settings', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         settings: {
           instrument: 'epiano',
@@ -41,7 +68,7 @@ describe('progressStore', () => {
     expect(loaded.settings.metronomeVolume).toBe(0);
 
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         settings: {
           instrument: 'harpsichord',
@@ -53,12 +80,12 @@ describe('progressStore', () => {
     const fallback = loadProgressState();
 
     expect(fallback.settings.instrument).toBe('upright');
-    expect(fallback.settings.volume).toBe(0.8);
+    expect(fallback.settings.volume).toBe(0.4);
   });
 
   it('migrates a saved qwerty preference to the explicit qwerty input mode', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         settings: {
           inputModePreference: 'qwerty',
@@ -79,7 +106,7 @@ describe('progressStore', () => {
 
   it('migrates the auto preference to touch input mode', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         settings: {
           inputModePreference: 'auto',
@@ -105,7 +132,7 @@ describe('progressStore', () => {
 
   it('defaults missing saved rhythm settings to whole and half notes', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -122,7 +149,7 @@ describe('progressStore', () => {
 
   it('re-aligns saved register settings to the active clef defaults on load', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         settings: {
           staffClef: 'treble',
@@ -186,7 +213,7 @@ describe('progressStore', () => {
 
   it('merges unlock defaults and keeps existing mastery data', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -246,7 +273,7 @@ describe('progressStore', () => {
 
   it('infers a curriculum preset from a saved legacy lane selection', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -264,7 +291,7 @@ describe('progressStore', () => {
 
   it('normalizes invalid saved filter ids back to the preset defaults', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -296,7 +323,7 @@ describe('progressStore', () => {
 
   it('normalizes invalid saved scale practice settings back to scaffold defaults', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -318,7 +345,7 @@ describe('progressStore', () => {
 
   it('preserves intentionally empty filter groups on reload', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -342,7 +369,7 @@ describe('progressStore', () => {
 
   it('preserves a custom included key set on reload', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -363,7 +390,7 @@ describe('progressStore', () => {
 
   it('normalizes fully selected rhythm specifics back to all', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -396,7 +423,7 @@ describe('progressStore', () => {
 
   it('drops invalid saved voicing ids and custom selections', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'guided',
@@ -427,7 +454,7 @@ describe('progressStore', () => {
 
   it('normalizes saved flashcard mode and flow values', () => {
     window.localStorage.setItem(
-      'modal-muscle-memory-progress',
+      GUEST_KEY,
       JSON.stringify({
         exerciseConfig: {
           mode: 'chord_flashcards',

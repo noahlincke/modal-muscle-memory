@@ -114,17 +114,17 @@ export class PreviewPlayback {
       withMetronome?: boolean;
     } = {},
   ): Promise<void> {
+    this.stop();
+    const runId = this.runId;
     await this.prepare();
     const player = this.instrumentPlayer;
     const Tone = this.tone;
-    if (!player || !Tone) {
+    if (!player || !Tone || this.runId !== runId) {
       return;
     }
-    this.stop();
 
-    const withMetronome = options.withMetronome ?? true;
+    const withMetronome = options.withMetronome ?? false;
     const secondsPerBeat = 60 / phrase.tempo;
-    const runId = this.runId;
 
     Tone.Transport.stop();
     Tone.Transport.cancel(0);
@@ -139,7 +139,7 @@ export class PreviewPlayback {
       }, offsetSeconds));
     };
 
-    const totalBeats = Math.max(...phrase.events.map((event) => (event.bar - 1) * 4 + event.beat + event.durationBeats));
+    const totalBeats = Math.max(...phrase.events.map((event) => (event.bar - 1) * 4 + event.beat - 1 + event.durationBeats));
 
     phrase.events.forEach((event) => {
       const token = phrase.tokensById[event.chordTokenId];
@@ -172,7 +172,7 @@ export class PreviewPlayback {
     }
 
     Tone.Transport.start();
-    this.awaitCompletion(Tone, runId, totalBeats * secondsPerBeat);
+    return this.awaitCompletion(Tone, runId, totalBeats * secondsPerBeat);
   }
 
   async playScalePrompt(
@@ -181,17 +181,17 @@ export class PreviewPlayback {
       tempo?: number;
     } = {},
   ): Promise<void> {
+    this.stop();
+    const runId = this.runId;
     await this.prepare();
     const player = this.instrumentPlayer;
     const Tone = this.tone;
-    if (!player || !Tone) {
+    if (!player || !Tone || this.runId !== runId) {
       return;
     }
-    this.stop();
 
     const secondsPerBeat = 60 / (options.tempo ?? 96);
     const noteDuration = Math.max(0.18, secondsPerBeat * 0.82);
-    const runId = this.runId;
 
     Tone.Transport.stop();
     Tone.Transport.cancel(0);
@@ -210,7 +210,7 @@ export class PreviewPlayback {
     });
 
     Tone.Transport.start();
-    this.awaitCompletion(Tone, runId, prompt.noteSequence.length * secondsPerBeat);
+    return this.awaitCompletion(Tone, runId, prompt.noteSequence.length * secondsPerBeat);
   }
 
   stop(): void {
@@ -244,21 +244,16 @@ export class PreviewPlayback {
    * is the precise clock; the timeout is only a safety net for a Transport wiped
    * by another owner (e.g. the metronome restarting mid-run).
    */
-  private awaitCompletion(Tone: typeof import('tone'), runId: number, durationSeconds: number): void {
-    this.transportEventIds.push(Tone.Transport.schedule(() => {
-      if (this.runId !== runId) {
-        return;
-      }
-      this.finishRun();
-    }, durationSeconds));
-
-    const waitMs = Math.ceil(START_DELAY_SECONDS * 1000 + durationSeconds * 1000 + 1200);
-    this.completionTimeoutId = window.setTimeout(() => {
-      if (this.runId !== runId) {
-        return;
-      }
-      this.finishRun();
-    }, waitMs);
+  private awaitCompletion(Tone: typeof import('tone'), runId: number, durationSeconds: number): Promise<void> {
+    return new Promise(resolve => {
+      this.pendingResolve = resolve;
+      const finish = () => {
+        if (this.runId === runId) this.finishRun();
+      };
+      const waitMs = Math.ceil(START_DELAY_SECONDS * 1000 + durationSeconds * 1000 + 1200);
+      this.completionTimeoutId = window.setTimeout(finish, waitMs);
+      this.transportEventIds.push(Tone.Transport.schedule(finish, durationSeconds));
+    });
   }
 
   private finishRun(): void {

@@ -1,11 +1,15 @@
 import { useState } from 'react';
+import { BatteryIndicator } from './BatteryIndicator';
 import { CONTENT_BLOCKS, getCurriculumPreset } from '../content/curriculum';
 import {
   buildProgressionMasterySummaries,
   MASTERY_MIN_ATTEMPTS,
   MASTERY_TARGET_ACCURACY,
 } from '../lib/progressionMastery';
-import { humanizeSnakeCase, progressionRomanSummary, progressionSubtitle } from '../lib/progressionLabels';
+import { humanizeSnakeCase, musicalRoman, progressionSubtitle } from '../lib/progressionLabels';
+import { reviewableTokens, type ReviewTarget } from '../lib/engine/progressReview';
+import { displayMusicText } from '../lib/theory/noteUtils';
+import { resolveRomanToChord } from '../lib/theory/roman';
 import type { CurriculumPresetId, ProgressionDefinition } from '../types/music';
 import type { ProgressState, SessionRecord } from '../types/progress';
 
@@ -14,6 +18,7 @@ interface ProgressScreenProps {
   theme: 'light' | 'dark';
   onBack: () => void;
   onToggleTheme: () => void;
+  onPractice: (target: ReviewTarget) => void;
 }
 
 interface ProgressionSummary {
@@ -61,11 +66,11 @@ function signedPoints(delta: number | null): string {
 // Music text renders with superscript quality marks (V⁷, ii⁷) and en-dash
 // separators per the design spec.
 function romanSummary(progression: ProgressionDefinition): string {
-  return progressionRomanSummary(progression).replace(/ -> /g, ' – ').replace(/7/g, '⁷');
+  return progression.steps.map(step => musicalRoman(step.roman)).join(' – ');
 }
 
 function formatDuration(ms: number): string {
-  const totalMinutes = Math.max(1, Math.round(ms / 60000));
+  const totalMinutes = ms > 0 ? Math.max(1, Math.round(ms / 60000)) : 0;
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
 
@@ -222,7 +227,7 @@ function practiceBlockLabel(block: PracticeBlock): string {
 function romanFromTokenId(tokenId: string | undefined): string {
   const roman = tokenId?.split(':')[2];
   if (roman) {
-    return roman.replace(/7/g, '⁷');
+    return musicalRoman(roman);
   }
   // Shortened ids ("ionian:I") fall back to the degree segment, then the raw value.
   return tokenId?.split(':')[1] ?? tokenId ?? 'Unknown';
@@ -233,7 +238,11 @@ function transitionLabel(key: string): string {
   return `${romanFromTokenId(fromTokenId)} – ${romanFromTokenId(toTokenId)}`;
 }
 
-export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: ProgressScreenProps) {
+export function ProgressScreen({ progress, theme, onBack, onToggleTheme, onPractice }: ProgressScreenProps) {
+  function practiceButton(target: ReviewTarget, name: string) {
+    return <button type="button" className="review-action" aria-label={`Practice ${name} in Guided`}
+      onClick={() => onPractice(target)}>Practice →</button>;
+  }
   const [expandedBadgeIds, setExpandedBadgeIds] = useState<string[]>([]);
   const practiceBlocks = groupPracticeBlocks(progress.sessionHistory);
   const totalPracticeMs = practiceBlocks.reduce((sum, block) => (
@@ -288,10 +297,16 @@ export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: Progr
     .slice(0, 4)
     .map(([transition, stat]) => ({
       id: transition,
+      tokenIds: reviewableTokens(transition),
       label: transitionLabel(transition),
       accuracy: stat.accuracyEwma,
       attempts: stat.attempts,
     }));
+
+  const weakestChords = Object.entries(progress.nodeMastery)
+    .filter(([tokenId]) => reviewableTokens(tokenId))
+    .sort((a, b) => a[1].accuracyEwma - b[1].accuracyEwma)
+    .slice(0, 4);
 
   const voicingSummaries = Object.entries(progress.nodeMastery)
     .reduce<Record<string, { sum: number; count: number }>>((result, [tokenId, stat]) => {
@@ -324,6 +339,7 @@ export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: Progr
         <header className="progress-header">
           <h1 className="progress-title">Practice Profile</h1>
           <div className="progress-header-actions">
+            <BatteryIndicator />
             <button
               type="button"
               className="icon-button"
@@ -383,7 +399,7 @@ export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: Progr
 
         <p className="progress-lede">
           A progression is mastered when its last {MASTERY_MIN_ATTEMPTS} completed phrases average {pct(MASTERY_TARGET_ACCURACY)}
-          {' '}or better; if that rolling average slips, mastery slips with it. Two practice blocks a week keep the streak alive.
+          {' '}or better. Tap Practice for one Guided review, then return to your checked set.
         </p>
 
         <section className="progress-section">
@@ -431,6 +447,7 @@ export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: Progr
                                 ? <span className="progress-number">{progression.attempts} reps · {pct(progression.recentAccuracy)}</span>
                                 : <span className="progress-detail-state">No reps yet</span>}
                           </span>
+                          {practiceButton({ progression: progression.progression }, progressionSubtitle(progression.progression.id))}
                         </div>
                       ))}
                     </div>
@@ -459,6 +476,7 @@ export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: Progr
                     <span className="progress-list-metrics">
                       <strong className="progress-number">{pct(summary.recentAccuracy)}</strong>
                       <span>{summary.attempts} reps</span>
+                      {practiceButton({ progression: summary.progression }, progressionSubtitle(summary.progression.id))}
                     </span>
                   </li>
                 ))}
@@ -478,6 +496,7 @@ export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: Progr
                     <span className="progress-list-metrics">
                       <strong className="progress-number is-good">{signedPoints(summary.improvement)}</strong>
                       <span>{summary.lastPracticedAt ? formatDate(summary.lastPracticedAt) : 'Recently'}</span>
+                      {practiceButton({ progression: summary.progression }, progressionSubtitle(summary.progression.id))}
                     </span>
                   </li>
                 ))}
@@ -496,12 +515,30 @@ export function ProgressScreen({ progress, theme, onBack, onToggleTheme }: Progr
                     </span>
                     <span className="progress-list-metrics">
                       <strong className="progress-number">{pct(transition.accuracy)}</strong>
+                      {transition.tokenIds && practiceButton({ tokenIds: transition.tokenIds }, transition.label)}
                     </span>
                   </li>
                 ))}
               </ul>
             </div>
 
+            <div className="progress-column">
+              <h3>Chords to revisit</h3>
+              <ul className="progress-list">
+                {!weakestChords.length && <li className="progress-empty">No chord data yet.</li>}
+                {weakestChords.map(([id, stat]) => {
+                  const [, tonic, roman] = id.split(':');
+                  const name = displayMusicText(resolveRomanToChord(tonic, roman).symbol);
+                  return <li key={id}>
+                    <span className="progress-list-copy">
+                      <strong>{name} · {musicalRoman(roman)} in {displayMusicText(tonic)}</strong>
+                      <span>{pct(stat.accuracyEwma)} · {stat.attempts} attempts</span>
+                    </span>
+                    {practiceButton({ tokenIds: [id] }, name)}
+                  </li>;
+                })}
+              </ul>
+            </div>
             <div className="progress-column">
               <h3>Weakest voicings</h3>
               <ul className="progress-list">

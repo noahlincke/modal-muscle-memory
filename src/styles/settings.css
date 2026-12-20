@@ -5,6 +5,24 @@
   }
 }
 
+.recovery-hint {
+  position: fixed;
+  z-index: 10;
+  inset: auto var(--s-3) max(var(--s-3), env(safe-area-inset-bottom));
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100% - 2 * var(--s-3));
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop);
+  font-size: 14px;
+}
+
 .settings-overlay {
   position: fixed;
   inset: 0;
@@ -29,6 +47,13 @@
 }
 
 .settings-header {
+  position: sticky;
+  top: calc(-1 * var(--s-5));
+  z-index: 1;
+  background: var(--surface);
+  margin-block: calc(-1 * var(--s-5));
+  padding-block: var(--s-4);
+  border-bottom: 1px solid var(--line);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -37,6 +62,42 @@
 
 .settings-header h2 {
   font-size: 17px;
+}
+
+.settings-progress {
+  margin-left: auto;
+  font-size: 14px;
+}
+
+.settings-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-tabs button {
+  flex: 1;
+  font-size: 14px;
+  padding-inline: var(--s-1);
+}
+
+.settings-tabs [aria-pressed='true'] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px var(--signal);
+  border-radius: 0;
+  font-weight: 600;
+}
+
+.settings-advanced {
+  border-top: 1px solid var(--line);
+}
+
+.settings-advanced > * {
+  margin-top: var(--s-4);
+}
+
+.settings-advanced summary {
+  cursor: pointer;
+  font-weight: 500;
 }
 
 .settings-section {
@@ -277,56 +338,9 @@
   color: var(--ink-3);
 }
 
-/* Curriculum multi-select cards (content picker). */
-.settings-lane-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s-2);
-}
-
-.settings-lane-card {
-  display: grid;
-  gap: 2px;
-  align-content: start;
-  padding: var(--s-2) var(--s-3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  text-align: left;
-  min-height: var(--control-h);
-}
-
-.settings-lane-card:hover {
-  background: var(--surface-2);
-}
-
-.settings-lane-card strong {
-  font-weight: 400;
-  color: var(--ink);
-}
-
-.settings-lane-card span {
-  font-size: 12px;
-  color: var(--ink-3);
-}
-
-.settings-lane-card.is-selected {
-  border-color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--ink);
-}
-
-.settings-lane-card:disabled {
-  color: var(--ink-3);
-}
-
-.settings-lane-card:disabled strong {
-  color: var(--ink-3);
-}
-
 @media (pointer: coarse) {
   .settings-drawer {
-    width: 100%;
-    border-left: 0;
+    width: min(480px, 100%);
   }
 
   .settings-check-grid {

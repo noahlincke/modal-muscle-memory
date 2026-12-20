@@ -38,7 +38,7 @@ export const DEFAULT_INSTRUMENT: InstrumentId = 'upright';
 /** Map a 0..1 volume setting to decibels for Tone.Volume nodes (0 is inaudible, 1 is unity). */
 export function volumeToDb(volume: number): number {
   if (!Number.isFinite(volume) || volume <= 0) {
-    return -60;
+    return -Infinity;
   }
   return 20 * Math.log10(Math.min(1, volume));
 }
@@ -177,12 +177,13 @@ class ToneInstrument implements InstrumentPlayer {
       for (const midi of sampleNotes(this.id)) {
         urls[noteName(midi)] = `${this.baseUrl}/sounds/${this.id}/${midi}.mp3`;
       }
-      let built: (import('tone').Sampler & Voice) | null = null;
-      await new Promise<void>((resolve) => {
-        built = new Tone.Sampler({ urls, release: spec.release, onload: resolve });
+      const out = this.out;
+      const loaded = await new Promise<boolean>((resolve) => {
+        this.sampler = new Tone.Sampler({
+          urls, release: spec.release, onload: () => resolve(true), onerror: () => resolve(false),
+        }).connect(out);
       });
-      this.sampler = built;
-      this.samplerReady = this.sampler !== null;
+      this.samplerReady = loaded;
     }
   }
 

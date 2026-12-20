@@ -98,6 +98,13 @@ export class ChordCapture {
     return null;
   }
 
+  clear(): void {
+    this.activeNoteNumbers.clear();
+    this.heldNoteNumbers.clear();
+    this.sustainPedalDown = false;
+    this.clearRecent();
+  }
+
   clearRecent(): void {
     this.recentNoteOns = [];
   }

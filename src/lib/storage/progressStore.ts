@@ -23,9 +23,10 @@ import type {
 } from '../../types/progress';
 import { registerForClef, type StaffClef } from '../theory/voicingPlacement';
 import { orderedVoicingFamilies, VOICING_FAMILIES_IN_ORDER } from '../voicingFamilies';
+import { normalizePracticeSets } from '../practiceSets';
 
 const STORAGE_KEY = 'modal-muscle-memory-progress';
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const SESSION_MERGE_GAP_MS = 1000 * 60 * 12;
 const RHYTHM_FILTER_IDS: Array<RhythmCellId | 'all'> = [
   'all',
@@ -213,10 +214,10 @@ function defaultSettings(): UserSettings {
   const trebleRegister = registerForClef('treble');
   return {
     tempo: 78,
-    metronomeEnabled: true,
+    metronomeEnabled: false,
     instrument: DEFAULT_INSTRUMENT,
-    volume: 0.8,
-    metronomeVolume: 0.6,
+    volume: 0.4,
+    metronomeVolume: 0.15,
     showKeyboardPanel: true,
     practiceTrackingMode: 'test',
     scaleGuideLabelMode: 'degrees',
@@ -319,6 +320,15 @@ export function normalizeProgressState(raw: Partial<ProgressState>): ProgressSta
   }, {} as Record<ModeLane, UnlockState>);
   const rawSettingsSource = (raw.settings ?? {}) as Record<string, unknown>;
   const rawSettings = { ...rawSettingsSource };
+  // Previous versions enabled the click automatically when entering Guided.
+  // Reset that default once, preserving individually adjusted levels.
+  if ((raw.schemaVersion ?? 0) < 10) {
+    if (rawSettings.volume === 0.8) delete rawSettings.volume;
+    if (rawSettings.metronomeVolume === 0.6 || rawSettings.metronomeVolume === undefined) {
+      delete rawSettings.metronomeVolume;
+      delete rawSettings.metronomeEnabled;
+    }
+  }
   delete rawSettings.keyboardFriendlyVoicings;
   delete rawSettings.enableReferencePlayback;
   delete rawSettings.inputModePreference;
@@ -336,6 +346,7 @@ export function normalizeProgressState(raw: Partial<ProgressState>): ProgressSta
     exerciseConfig: {
       ...presetDefaults,
       ...raw.exerciseConfig,
+      ...normalizePracticeSets(raw.exerciseConfig),
       mode: normalizeExerciseMode(raw.exerciseConfig?.mode),
       curriculumPresetId,
       lane: resolvedLane,
@@ -392,30 +403,72 @@ export function normalizeProgressState(raw: Partial<ProgressState>): ProgressSta
   };
 }
 
-export function loadProgressState(): ProgressState {
-  if (typeof window === 'undefined') {
-    return createDefaultProgressState();
-  }
+// Released builds used the bare key for BOTH guest and signed-in practice.
+// Never use it as a fallback or overwrite it during migration.
+function keyFor(userId?: string) {
+  return userId ? `${STORAGE_KEY}:account:${userId}` : `${STORAGE_KEY}:guest`;
+}
 
-  const raw = window.localStorage.getItem(STORAGE_KEY);
-  if (!raw) {
-    return createDefaultProgressState();
-  }
-
+export function legacyRecoveryState() {
   try {
-    const parsed = JSON.parse(raw) as Partial<ProgressState>;
-    return normalizeProgressState(parsed);
+    const hasLegacy = window.localStorage.getItem(STORAGE_KEY) !== null;
+    return { hasLegacy, showRecovery: hasLegacy && !window.localStorage.getItem(`${STORAGE_KEY}:dismissed`) };
   } catch {
-    return createDefaultProgressState();
+    return { hasLegacy: false, showRecovery: false };
   }
 }
 
-export function saveProgressState(progress: ProgressState): void {
-  if (typeof window === 'undefined') {
-    return;
+export function dismissLegacyRecovery() {
+  try {
+    window.localStorage.setItem(`${STORAGE_KEY}:dismissed`, '1');
+  } catch {
+    // The prompt can still be dismissed for this visit.
   }
+}
 
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalizeProgressState(progress)));
+function readProgress(key: string): ProgressState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.schemaVersion > SCHEMA_VERSION) {
+      return null;
+    }
+    return normalizeProgressState(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function legacyProgress(): ProgressState | null {
+  return readProgress(STORAGE_KEY);
+}
+
+export function storedProgress(userId?: string, baseline = false): ProgressState | null {
+  return readProgress(keyFor(userId) + (baseline ? ':synced' : ''));
+}
+
+// Serialize only synchronous local read/merge/write sections across tabs. Old
+// webviews without Web Locks still reread storage immediately before writing.
+export async function withProgressLock<T>(userId: string | undefined, operation: () => T): Promise<T> {
+  if (!navigator.locks) return operation();
+  return navigator.locks.request(keyFor(userId), operation);
+}
+
+export function loadProgressState(userId?: string): ProgressState {
+  return storedProgress(userId) ?? createDefaultProgressState();
+}
+
+export function saveProgressState(progress: ProgressState, userId?: string, baseline = false): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const key = keyFor(userId) + (baseline ? ':synced' : '');
+    window.localStorage.setItem(key, JSON.stringify(normalizeProgressState(progress)));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function resetProgressState(): ProgressState {

@@ -1,0 +1,26 @@
+{
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.02000,0.19200,0.19800,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        { "image-name": "Notes.svg", "name": "Notes", "glass": false },
+        { "image-name": "Fifths.svg", "name": "Fifths", "glass": true }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.32 },
+      "specular": true,
+      "translucency": { "enabled": false, "value": 0.5 }
+    },
+    {
+      "layers": [
+        { "image-name": "Keys.svg", "name": "Piano", "glass": true },
+        { "image-name": "Sprout.svg", "name": "Sprout", "glass": true }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.42 },
+      "specular": true,
+      "translucency": { "enabled": false, "value": 0.5 }
+    }
+  ],
+  "supported-platforms": { "squares": ["iOS"] }
+}

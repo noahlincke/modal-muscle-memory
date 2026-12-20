@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   intervalColorForTonicAndRoot,
   intervalLabelForTonicAndRoot,
+  intervalSpellingsInFifthsOrder,
+  CIRCLE_ROOTS_IN_FIFTHS_ORDER,
   rootsInFifthsOrderForTonic,
 } from './intervalRing';
-import { displayMusicText } from './noteUtils';
+import { displayMusicText, pitchClassToSemitone } from './noteUtils';
 
 describe('interval ring mapping', () => {
   it('maps relative intervals for a tonic/root pair', () => {
@@ -28,6 +30,16 @@ describe('interval ring mapping', () => {
   it('rotates circle roots so the current tonic is on top', () => {
     expect(rootsInFifthsOrderForTonic('G').slice(0, 4)).toEqual(['G', 'D', 'A', 'E']);
     expect(rootsInFifthsOrderForTonic('Bb').slice(0, 4)).toEqual(['Bb', 'F', 'C', 'G']);
+  });
+
+  it('spells intervals by degree and keeps each label on the matching piano pitch', () => {
+    expect(intervalSpellingsInFifthsOrder('D')[5]).toBe('C#');
+    expect(intervalSpellingsInFifthsOrder('F')[7]).toBe('Gb');
+    expect(displayMusicText(intervalSpellingsInFifthsOrder('Db')[7])).toBe('E♭♭');
+    for (const tonic of CIRCLE_ROOTS_IN_FIFTHS_ORDER) {
+      expect(intervalSpellingsInFifthsOrder(tonic).map(pitchClassToSemitone))
+        .toEqual(rootsInFifthsOrderForTonic(tonic).map(pitchClassToSemitone));
+    }
   });
 
   it('renders accidentals as glyphs for display only', () => {

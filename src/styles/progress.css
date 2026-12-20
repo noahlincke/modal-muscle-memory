@@ -276,6 +276,23 @@
   font-variant-numeric: tabular-nums;
 }
 
+.review-action {
+  flex-shrink: 0;
+  align-self: center;
+  font: 550 13px var(--font-ui);
+  padding-inline: var(--s-2);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.progress-block-detail-row .progress-list-copy { flex: 1; }
+
+@media (max-width: 610px) {
+  .progress-block-detail-row { flex-wrap: wrap; gap: var(--s-2); }
+  .progress-block-detail-row .progress-list-copy { flex-basis: 100%; }
+}
+
 .progress-detail-state {
   color: var(--ink-3);
 }

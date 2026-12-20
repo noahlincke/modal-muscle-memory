@@ -1,64 +1,51 @@
 .practice-topbar {
   display: grid;
-  /* Side tracks never shrink below their content (the wordmark and the action
-     cluster keep their width); the navigator middle track absorbs the squeeze
-     and ellipsizes the progression first. minmax(0, auto): the navigator grows
-     to its content when there is room. */
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  grid-template-columns: minmax(130px, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  gap: var(--s-3);
   align-items: center;
-  gap: var(--s-4);
-  height: 48px;
+  min-height: 56px;
   padding-inline: var(--s-4);
   border-bottom: 1px solid var(--line);
 }
 
-.topbar-wordmark {
-  /* Explicit placement: when the wordmark is hidden at narrow widths the grid
-     item disappears, and auto-placement would otherwise pull the navigator and
-     the action cluster one column left. */
-  grid-column: 1;
-  font-family: var(--font-serif);
-  font-size: 17px;
-  font-weight: 600;
+.block-selector .topbar-nav-sub {
+  display: grid;
+  text-align: left;
+  width: 100%;
+  max-width: 230px;
+  line-height: 1.35;
+  padding: 2px var(--s-2);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.topbar-nav-sub strong {
   color: var(--ink);
+  font-weight: 550;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  overflow: hidden;
   white-space: nowrap;
 }
 
-.topbar-wordmark-compact {
-  display: none;
-}
-
 .topbar-nav {
-  grid-column: 2;
   display: flex;
   align-items: center;
-  gap: var(--s-1);
-  justify-self: center;
+  justify-content: center;
   min-width: 0;
-  /* Hard cap at the grid track: when the bar is tight the track shrinks first
-     and the progression ellipsizes instead of the nav overflowing it. */
-  max-width: 100%;
 }
 
 .topbar-nav-center {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
   min-width: 0;
 }
 
 .topbar-nav-row {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  align-items: center;
+  gap: var(--s-2);
   min-width: 0;
-  max-width: 100%;
 }
 
-/* The progression shrinks and truncates; the key label keeps its natural width.
-   Doubled class specificity: walkthrough.css sets .walkthrough-anchor { width: 100% }
-   and loads after this file. */
 .walkthrough-anchor.nav-progression-slot {
   width: auto;
   flex: 0 1 auto;
@@ -70,85 +57,75 @@
   flex: 0 0 auto;
 }
 
-.nav-progression {
-  font-family: var(--font-serif);
-  font-size: 22px;
-  font-weight: 400;
-  line-height: 1.05;
+.nav-progression,
+.nav-key {
+  font: 500 21px/1.3 var(--font-serif);
   color: var(--ink);
+  white-space: nowrap;
   padding: 0 var(--s-2);
-  min-height: 0;
+}
+
+.nav-progression {
+  display: block;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .nav-key {
-  font-family: var(--font-serif);
-  font-size: 15px;
-  line-height: 1.2;
+  font-size: 18px;
+  background: var(--surface-2);
+  min-width: 48px;
+}
+
+.nav-key span {
+  font: 14px var(--font-ui);
   color: var(--ink-2);
-  padding: 0 var(--s-1);
-  min-height: 0;
-  white-space: nowrap;
 }
 
-.nav-key:hover {
-  background: transparent;
-  color: var(--ink);
-}
-
-.topbar-nav-sub {
-  font-size: 12px;
-  line-height: 1.2;
-  color: var(--ink-2);
-  padding: 0 var(--s-2);
-  min-height: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nav-chevron {
-  padding: 0 var(--s-1);
-}
-
-/* Narrow windows: compact wordmark, tighter gaps, and the tempo stepper loses
-   its −/+ buttons (the number stays directly editable). */
-@media (max-width: 1000px) {
-  .practice-topbar {
-    gap: var(--s-2);
-  }
-
-  .topbar-wordmark-full {
-    display: none;
-  }
-
-  .topbar-wordmark-compact {
-    display: inline;
-  }
-}
-
-@media (max-width: 900px) {
-  .stepper-button {
-    display: none;
-  }
-}
-
-@media (max-width: 760px) {
-  .topbar-wordmark {
-    display: none;
-  }
-}
-
-.topbar-actions {
-  grid-column: 3;
+.topbar-actions, .open-lesson {
   display: flex;
   align-items: center;
   gap: var(--s-2);
   justify-self: end;
+}
+
+.open-lesson {
+  font-size: 14px;
+  padding: 0 var(--s-2);
+}
+
+.open-lesson svg {
+  width: 22px;
+  height: 22px;
+}
+
+.tempo-live {
+  padding: 0 var(--s-2);
+  font-size: 13px;
+  background: var(--surface-2);
+}
+
+.battery-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding-inline: var(--s-1);
+  font: 600 13px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.battery-indicator[data-state='low'] { color: var(--bad); }
+.battery-indicator[data-state='charging'] { color: var(--good); }
+
+@media (max-width: 980px) {
+  .topbar-actions .battery-indicator {
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+  }
 }
 
 .input-indicator {
@@ -203,4 +180,32 @@
 
 .stats-value.is-bad {
   color: var(--bad);
+}
+
+@media (max-width: 1140px) {
+  .open-lesson span { display: none; }
+  .input-indicator { max-width: 98px; padding-inline: 6px; }
+  .topbar-actions { gap: 0; }
+  .practice-topbar { gap: var(--s-1); }
+}
+
+@media (max-width: 920px) {
+  .practice-topbar { grid-template-columns: minmax(98px, 0.38fr) minmax(0, 1fr) auto; }
+  .nav-progression { font-size: 17px; padding: 0; }
+  .nav-key { font-size: 16px; }
+  .input-indicator { max-width: 78px; }
+  .topbar-nav-sub strong { font-size: 12px; }
+  .topbar-nav-row { gap: 4px; }
+}
+
+@media (max-width: 740px) {
+  .practice-topbar { grid-template-columns: 92px minmax(0, 1fr) auto; }
+  .nav-chevron { width: 32px; min-width: 32px; }
+  .input-indicator { max-width: 48px; font-size: 11px; gap: 3px; }
+  .block-selector .topbar-nav-sub { padding: 0; font-size: 11px; }
+}
+
+@media (max-width: 540px) and (pointer: fine) {
+  .practice-topbar { grid-template-columns: 1fr auto; padding-block: 6px; }
+  .topbar-nav { grid-column: 1 / -1; grid-row: 2; }
 }

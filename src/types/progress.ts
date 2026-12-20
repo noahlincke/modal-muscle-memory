@@ -15,16 +15,23 @@ import type {
   RhythmSelection,
   ScoringMode,
   ScaleFamilyId,
+  ScaleId,
   ScalePracticeDirection,
   VoicingPracticeMode,
   VoicingFamily,
 } from './music';
+
+export type PracticeList = 'progressions' | 'scales' | 'blocks' | 'keys';
 
 export interface ExerciseConfig {
   mode: ExerciseMode;
   curriculumPresetId: CurriculumPresetId;
   lane: ModeLane;
   enabledContentBlockIds: ContentBlockId[];
+  practiceOrder?: Partial<Record<PracticeList, string[]>>;
+  excludedProgressionIds?: string[];
+  excludedScaleIds?: ScaleId[];
+  skipped?: { day: string; exercises: string[] };
   enabledScaleFamilyIds: ScaleFamilyId[];
   enabledProgressionFamilyTags: ProgressionFamilyTag[];
   keySet: KeySetId;

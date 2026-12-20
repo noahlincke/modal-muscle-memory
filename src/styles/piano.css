@@ -246,8 +246,10 @@
 }
 
 .piano-key .key-marker {
-  width: 8px;
-  height: 8px;
+  width: 11px;
+  height: 11px;
+  border: 1.25px solid var(--key-black);
+  box-shadow: 0 0 0 1px var(--key-white);
   border-radius: 999px;
   position: absolute;
   bottom: 8px;

@@ -119,6 +119,7 @@ export function midiToPitchClass(midi: number): string {
 /** ASCII spellings stay internal; user-facing text renders real accidentals. */
 export function displayMusicText(text: string): string {
   return text
+    .replace(/([A-G])bb/g, '$1♭♭')
     .replace(/([A-G])b/g, '$1♭')
     .replace(/(^|[\s0-9])b(?=\d)/g, '$1♭')
     .replace(/#/g, '♯');

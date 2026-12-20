@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { AccountControls, type PracticeAccount } from './AccountControls';
+import { useContext, useMemo, useState } from 'react';
+import { BatterySettings } from '../lib/battery';
+import { BatteryIndicator } from './BatteryIndicator';
 import {
   PROGRESSION_FAMILY_OPTIONS,
   SCALE_FAMILY_OPTIONS,
@@ -158,13 +161,11 @@ interface PracticeSettingsDrawerProps {
   progress: ProgressState;
   inputMode: InputMode;
   midiState: MidiConnectionState;
+  playMidiNotes: boolean;
   micState: MicConnectionState;
   potentialProgressionCount: number;
   potentialPhraseVariants: PotentialPhraseVariant[];
-  authConfigured: boolean;
-  authEmail: string | null;
-  authStatusText: string | null;
-  cloudSyncState: 'offline' | 'idle' | 'sending_link' | 'syncing' | 'synced' | 'error';
+  account: PracticeAccount | null;
   theme: ThemeMode;
   onSetTheme: (theme: ThemeMode) => void;
   immersiveMode: boolean;
@@ -182,9 +183,6 @@ interface PracticeSettingsDrawerProps {
   initialSection?: 'input' | null;
   onClose: () => void;
   onOpenProgress: () => void;
-  onRequestEmailSignIn: (email: string) => void;
-  onSignOut: () => void;
-  onSyncNow: () => void;
   onSelectRhythm: (rhythm: RhythmFilterId) => void;
   onSelectImprovisationAdvanceMode: (
     mode: ProgressState['exerciseConfig']['improvisationAdvanceMode'],
@@ -199,6 +197,8 @@ interface PracticeSettingsDrawerProps {
   onSelectInstrument: (instrument: InstrumentId) => void;
   onPreviewInstrument: () => void;
   onChangeVolume: (volume: number) => void;
+  onTempoChange: (tempo: number) => void;
+  onToggleMetronome: () => void;
   onChangeMetronomeVolume: (volume: number) => void;
 }
 
@@ -206,13 +206,11 @@ export function PracticeSettingsDrawer({
   progress,
   inputMode,
   midiState,
+  playMidiNotes,
   micState,
   potentialProgressionCount,
   potentialPhraseVariants,
-  authConfigured,
-  authEmail,
-  authStatusText,
-  cloudSyncState,
+  account,
   theme,
   onSetTheme,
   immersiveMode,
@@ -230,9 +228,6 @@ export function PracticeSettingsDrawer({
   initialSection,
   onClose,
   onOpenProgress,
-  onRequestEmailSignIn,
-  onSignOut,
-  onSyncNow,
   onSelectRhythm,
   onSelectImprovisationAdvanceMode,
   onToggleSelectedVoicing,
@@ -245,11 +240,13 @@ export function PracticeSettingsDrawer({
   onSelectInstrument,
   onPreviewInstrument,
   onChangeVolume,
+  onTempoChange,
+  onToggleMetronome,
   onChangeMetronomeVolume,
 }: PracticeSettingsDrawerProps) {
-  const [emailInput, setEmailInput] = useState('');
+  const battery = useContext(BatterySettings);
   const [potentialDetailsOpen, setPotentialDetailsOpen] = useState(false);
-  const inputSectionRef = useRef<HTMLElement | null>(null);
+  const [section, setSection] = useState<'input' | 'sound' | 'practice' | 'display' | 'account'>(initialSection ?? 'sound');
   const isImprovisationMode = progress.exerciseConfig.mode === 'improvisation';
   const config = progress.exerciseConfig;
   const activeVoicings = useMemo(
@@ -298,11 +295,15 @@ export function PracticeSettingsDrawer({
     };
   }, [config]);
 
-  useEffect(() => {
-    if (initialSection === 'input') {
-      inputSectionRef.current?.scrollIntoView({ block: 'start' });
-    }
-  }, [initialSection]);
+
+  const notePlayback = (
+    <SwitchRow
+      label={inputMode === 'midi' ? 'Play MIDI through the app' : 'Play my notes'}
+      help={inputMode === 'midi' ? 'Off on each connection. Your keyboard can still play its own sound.' : 'Hear the selected instrument as you play.'}
+      checked={inputMode === 'midi' ? playMidiNotes : progress.settings.playInputNotes}
+      onChange={onTogglePlayInputNotes}
+    />
+  );
 
   return (
     <div className="settings-overlay" role="presentation" onClick={onClose}>
@@ -315,13 +316,22 @@ export function PracticeSettingsDrawer({
       >
         <header className="settings-header">
           <h2>Settings</h2>
+          <BatteryIndicator />
+          <button type="button" className="settings-progress" onClick={onOpenProgress}>View progress ↗</button>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close settings" title="Close">
             ×
           </button>
         </header>
 
-        <section className="settings-section" id="settings-input" ref={inputSectionRef}>
-          <h3>Input</h3>
+        <nav className="settings-tabs" aria-label="Settings sections">
+          {(['sound', 'input', 'practice', 'display', 'account'] as const).map(id =>
+            id === 'account' && !account ? null : (
+              <button type="button" key={id} aria-label={`${id[0].toUpperCase() + id.slice(1)} preferences`} aria-pressed={id === section} onClick={() => setSection(id)}>
+                {id[0].toUpperCase() + id.slice(1)}
+              </button>
+            ))}
+        </nav>
+        {section === 'input' && <section className="settings-section" id="settings-input">
           <Row
             label="Input mode"
             help={INPUT_MODE_OPTIONS.find((option) => option.value === inputMode)?.help}
@@ -335,14 +345,15 @@ export function PracticeSettingsDrawer({
                 disabled: (option.value === 'midi' && !midiState.supported)
                   || (option.value === 'mic' && !micState.supported),
                 title: option.value === 'midi' && !midiState.supported
-                  ? 'Web MIDI isn\'t available in this browser. Use Chrome, or the iOS app (coming later).'
+                  ? 'Web MIDI isn\'t available in this browser. Use Chrome, or the iOS app.'
                   : undefined,
               }))}
               onChange={onSelectInputMode}
             />
           </Row>
+          {notePlayback}
           {!midiState.supported ? (
-            <p className="settings-help">Web MIDI isn't available in this browser. Use Chrome, or the iOS app (coming later).</p>
+            <p className="settings-help">Web MIDI isn't available in this browser. Use Chrome, or the iOS app.</p>
           ) : null}
           {!micState.supported ? (
             <p className="settings-help">Microphone input is unavailable in this browser.</p>
@@ -379,12 +390,6 @@ export function PracticeSettingsDrawer({
               <button type="button" className="primary" onClick={onEnableMicrophone}>Enable microphone</button>
             </Row>
           ) : null}
-          <SwitchRow
-            label="Play my notes"
-            help="Turn off if your MIDI keyboard makes its own sound."
-            checked={progress.settings.playInputNotes}
-            onChange={onTogglePlayInputNotes}
-          />
           {isImprovisationMode ? (
             <Row
               label="Chord change"
@@ -403,10 +408,10 @@ export function PracticeSettingsDrawer({
               />
             </Row>
           ) : null}
-        </section>
+        </section>}
 
-        <section className="settings-section">
-          <h3>Sound</h3>
+        {section === 'sound' && <section className="settings-section">
+          {inputMode === 'midi' && notePlayback}
           <Row
             label="Instrument"
             help={INSTRUMENTS.find((instrument) => instrument.id === progress.settings.instrument)?.description}
@@ -437,7 +442,23 @@ export function PracticeSettingsDrawer({
               aria-label="Master volume"
             />
           </Row>
-          <Row label={`Metronome volume ${Math.round(progress.settings.metronomeVolume * 100)}%`}>
+          <Row label="Tempo" help="Beats per minute">
+            <div className="stepper">
+              <button type="button" aria-label="Slower tempo" onClick={() => onTempoChange(progress.settings.tempo - 1)}>−</button>
+              <input className="stepper-value" type="number" min={40} max={220} aria-label="Tempo"
+                key={progress.settings.tempo} defaultValue={progress.settings.tempo}
+                onBlur={event => {
+                  const value = event.currentTarget.valueAsNumber;
+                  if (Number.isFinite(value)) onTempoChange(value);
+                  else event.currentTarget.value = String(progress.settings.tempo);
+                }}
+                onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+              <button type="button" aria-label="Faster tempo" onClick={() => onTempoChange(progress.settings.tempo + 1)}>+</button>
+            </div>
+          </Row>
+          <SwitchRow label="Metronome" help="Add a click to practice and reference playback."
+            checked={progress.settings.metronomeEnabled} onChange={onToggleMetronome} />
+          {progress.settings.metronomeEnabled && <Row label={`Metronome volume ${Math.round(progress.settings.metronomeVolume * 100)}%`}>
             <input
               className="settings-range"
               type="range"
@@ -448,14 +469,13 @@ export function PracticeSettingsDrawer({
               onChange={(event) => onChangeMetronomeVolume(Number(event.target.value))}
               aria-label="Metronome volume"
             />
-          </Row>
+          </Row>}
           <p className="settings-help">
             <a href={`${import.meta.env.BASE_URL}sounds/CREDITS.md`} target="_blank" rel="noreferrer">Sound credits</a>
           </p>
-        </section>
+        </section>}
 
-        <section className="settings-section">
-          <h3>Practice</h3>
+        {section === 'practice' && <section className="settings-section">
           <Row
             label="Tracking"
             help="Test counts attempts and mastery. Play practises freely without counting progress."
@@ -482,6 +502,8 @@ export function PracticeSettingsDrawer({
             checked={keyLocked}
             onChange={onToggleKeyLock}
           />
+          <details className="settings-advanced">
+            <summary>Rhythms, voicings &amp; filters</summary>
           <CheckGroup
             label="Rhythms"
             options={RHYTHM_OPTIONS}
@@ -559,10 +581,10 @@ export function PracticeSettingsDrawer({
               </div>
             ) : null}
           </div>
-        </section>
+          </details>
+        </section>}
 
-        <section className="settings-section">
-          <h3>Display</h3>
+        {section === 'display' && <section className="settings-section">
           <Row label="Theme">
             <Seg
               label="Theme"
@@ -575,6 +597,19 @@ export function PracticeSettingsDrawer({
               onChange={onSetTheme}
             />
           </Row>
+          {battery && <>
+            <SwitchRow label="Show low battery"
+              checked={battery.preferences.enabled}
+              onChange={() => battery.update({ ...battery.preferences, enabled: !battery.preferences.enabled })} />
+            {battery.preferences.enabled && (
+              <Row label={`Show below ${battery.preferences.threshold}%`}>
+                <input className="settings-range" type="range" aria-label="Battery threshold"
+                  aria-valuetext={`${battery.preferences.threshold}%`} min={1} max={100}
+                  value={battery.preferences.threshold}
+                  onChange={event => battery.update({ ...battery.preferences, threshold: event.target.valueAsNumber })} />
+              </Row>
+            )}
+          </>}
           <Row label="Clef">
             <Seg
               label="Staff clef"
@@ -586,72 +621,22 @@ export function PracticeSettingsDrawer({
               onChange={() => onToggleClef()}
             />
           </Row>
-          <SwitchRow
-            label="Show keyboard"
-            checked={keyboardVisible}
-            onChange={onToggleKeyboardVisible}
-          />
+          {config.mode !== 'chord_flashcards' && (
+            <SwitchRow
+              label="Show keyboard"
+              checked={keyboardVisible}
+              onChange={onToggleKeyboardVisible}
+            />
+          )}
           <SwitchRow
             label="Immersive mode"
             help="Fill the whole screen with the practice surface."
             checked={immersiveMode}
             onChange={onToggleImmersiveMode}
           />
-        </section>
+        </section>}
 
-        <section className="settings-section">
-          <h3>Account</h3>
-          {!authConfigured ? (
-            <p className="settings-help">Cloud save is disabled until Supabase env vars are configured at build time.</p>
-          ) : null}
-          {authConfigured && !authEmail ? (
-            <Row label="Sign in" help="We email you a magic sign-in link.">
-              <input
-                type="email"
-                className="settings-text-input"
-                placeholder="name@example.com"
-                value={emailInput}
-                onChange={(event) => setEmailInput(event.target.value)}
-              />
-              <button
-                type="button"
-                className="primary"
-                onClick={() => onRequestEmailSignIn(emailInput.trim())}
-                disabled={emailInput.trim().length === 0 || cloudSyncState === 'sending_link'}
-              >
-                {cloudSyncState === 'sending_link' ? 'Sending…' : 'Email link'}
-              </button>
-            </Row>
-          ) : null}
-          <div className="settings-actions">
-            <button type="button" className="primary" onClick={onOpenProgress}>View Progress</button>
-            {authConfigured && authEmail ? (
-              <>
-                <button type="button" onClick={onSyncNow}>Sync Now</button>
-                <button type="button" onClick={onSignOut}>Sign Out</button>
-              </>
-            ) : null}
-          </div>
-          {authEmail ? (
-            <p className="settings-meta">Signed in as {authEmail}</p>
-          ) : null}
-          {authConfigured ? (
-            <p className="settings-meta">
-              Cloud sync: {cloudSyncState === 'synced'
-                ? 'Synced'
-                : cloudSyncState === 'syncing'
-                  ? 'Syncing…'
-                  : cloudSyncState === 'sending_link'
-                    ? 'Sending link…'
-                    : cloudSyncState === 'error'
-                      ? 'Error'
-                      : 'Local only'}
-            </p>
-          ) : null}
-          {authStatusText ? (
-            <p className="settings-meta">{authStatusText}</p>
-          ) : null}
-        </section>
+        {section === 'account' && account && <AccountControls account={account} />}
       </aside>
     </div>
   );

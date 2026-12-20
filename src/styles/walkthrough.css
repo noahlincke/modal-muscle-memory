@@ -45,6 +45,11 @@
   transform: none;
 }
 
+.block-selector .walkthrough-bubble {
+  left: 0;
+  transform: none;
+}
+
 .walkthrough-bubble p {
   font-size: 13px;
   line-height: 1.4;
