@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import {
   getContentBlock,
@@ -11,7 +11,16 @@ import { editPracticeSet, normalizePracticeSets, skipExercise, skippedToday, ste
 import { getScaleOption } from './content/scales';
 import { PracticeLayout } from './components/PracticeLayout';
 import { PracticeSettingsDrawer, type ThemeMode } from './components/PracticeSettingsDrawer';
-import { RotateHint } from './components/RotateHint';
+
+import { PianogamiBar, type Room } from './components/PianogamiBar';
+import { useBirds } from './lib/useBirds';
+import { useAppearance } from './lib/useAppearance';
+import { Studio } from './dev/pianogami/Studio';
+import type { Chord as DraftChord } from './dev/pianogami/music';
+import { Improv } from './components/Improv';
+import { exerciseLine, type Guide, type LivePort } from './lib/improv/guide';
+import './dev/pianogami/studio.css';
+import './styles/pianogami.css';
 import { ProgressScreen } from './components/ProgressScreen';
 import { progressReview } from './lib/engine/progressReview';
 import type { WalkthroughStep } from './components/WalkthroughBubble';
@@ -78,7 +87,7 @@ import { resolveRomanToChord } from './lib/theory/roman';
 import type { ContentBlockId, EvaluationResult, Phrase, PhraseEvent, ScaleId, ScalePrompt, VoicingFamily } from './types/music';
 import type { AttemptRecord, InputMode, PracticeList, ProgressState } from './types/progress';
 
-type Screen = 'practice' | 'progress';
+type Screen = Room | 'progress';
 const FOOTPEDAL_RELEASE_WINDOW_MS = 650;
 const THEME_STORAGE_KEY = 'modal-muscle-memory-theme';
 const WALKTHROUGH_STORAGE_KEY = 'modal-muscle-memory-walkthrough-seen';
@@ -529,8 +538,26 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
   const walkthroughDebug = useMemo(() => walkthroughDebugEnabled(), []);
   const micDebugTraceEnabled = useMemo(() => micDebugEnabled(), []);
   const [screen, setScreen] = useState<Screen>('practice');
+  const skins = useBirds();
+  const appearance = useAppearance(skins.bird);
+  const {practice: creditPlay} = skins;
+  const collection = useRef<HTMLDialogElement>(null);
+  const livePort = useRef<LivePort>(null);
+  const [draft, setDraft] = useState<DraftChord[]>([]);
+  const [improvLine,setImprovLine] = useState<Guide[]>([]);
+  const heldSince = useRef(new Map<number, number>());
+  useEffect(()=>{
+    const held=heldSince.current;
+    const clear=()=>held.clear();
+    const interval=window.setInterval(()=>{
+      const now=performance.now();
+      for(const start of held.values())if(now-start<30000){creditPlay();break}
+    },1000)
+    document.addEventListener('visibilitychange',clear)
+    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',clear)}
+  },[creditPlay])
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<'input' | null>(null);
+  const [settingsSection, setSettingsSection] = useState<'input' | 'display' | 'account' | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => loadInitialTheme());
   const [systemPrefersDark, setSystemPrefersDark] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
@@ -566,7 +593,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
   const [midiState, setMidiState] = useState<MidiConnectionState>(createMidiFallbackState());
   const [micState, setMicState] = useState<MicConnectionState>(createMicFallbackState());
   const [qwertyOctaveShift, setQwertyOctaveShift] = useState(() => defaultQwertyOctaveShiftForClef(progress.settings.staffClef));
-  const [micEnabled, setMicEnabled] = useState(false);
+  const micEnabledRef = useRef(false);
 
   const metronomeRef = useRef<Metronome>(new Metronome());
   const previewRef = useRef<PreviewPlayback>(new PreviewPlayback());
@@ -575,7 +602,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
 
   /**
    * The one shared instrument voice for user notes and reference playback, created
-   * lazily on the first gesture that needs sound. Reads the current settings, wires
+   * before the first key is played. Reads the current settings, wires
    * master volume, and attaches the player to preview playback.
    */
   const ensureInstrumentPlayer = useCallback((): InstrumentPlayer => {
@@ -1627,9 +1654,15 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     };
   }, [beatOffsetForEvent, commitProgress, finishPhrase, inputMode, practiceCountsTowardProgress, updateCurrentEventIndex]);
 
-  const handleNoteMessage = useCallback((message: ParsedMidiMessage) => {
+  const handleNoteMessage = useCallback((message: ParsedMidiMessage, touch = false) => {
+    if (message.type==='note_on'||message.type==='note_off') {
+      const id = message.channel*128+message.noteNumber;
+      if(message.type==='note_on') heldSince.current.set(id,performance.now());
+      else heldSince.current.delete(id);
+      if(screen!=='progress')creditPlay();
+    }
     const settings = progressRef.current.settings;
-    if (settings.inputMode === 'midi' ? midiPlaybackRef.current : settings.playInputNotes) {
+    if (settings.inputMode === 'midi' && !touch ? midiPlaybackRef.current : settings.playInputNotes) {
       if (message.type === 'note_on') {
         ensureInstrumentPlayer();
         previewRef.current.playInputNote(message.noteNumber);
@@ -1641,6 +1674,10 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
       }
     }
 
+    if(screen!=='practice'){
+      livePort.current?.receive(message);
+      return;
+    }
     const isScaleMode = progressRef.current.exerciseConfig.mode === 'scale';
     if (isScaleMode) {
       scaleCaptureRef.current.ingest(message);
@@ -1655,10 +1692,6 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
       reconcileCarryoverDisplay();
     }
     syncVisibleMidiNotes();
-
-    if (screen !== 'practice') {
-      return;
-    }
 
     if (isScaleMode) {
       if (!scalePrompt || message.type !== 'note_on') {
@@ -1718,6 +1751,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     ensureInstrumentPlayer,
     generateNextPhrase,
     screen,
+    creditPlay,
     commitPendingAdvanceIfReady,
     currentRequiredPitchClasses,
     reconcileCarryoverDisplay,
@@ -1732,7 +1766,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
   }, [handleNoteMessage]);
 
   const handleMicObservation = useCallback((observation: PitchObservation) => {
-    if (inputMode !== 'mic') {
+    if (inputMode !== 'mic' || screen!=='practice') {
       return;
     }
 
@@ -1748,6 +1782,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     }
 
     if (stableEvent) {
+      creditPlay();
       syncVisibleMidiNotes();
     }
 
@@ -1813,7 +1848,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
         detectedPitchClasses: submission.pitchClasses,
       });
     }
-  }, [currentRequiredPitchClasses, generateNextPhrase, inputMode, micDebugTraceEnabled, scalePrompt, submitAttempt, syncVisibleMidiNotes]);
+  }, [creditPlay, screen, currentRequiredPitchClasses, generateNextPhrase, inputMode, micDebugTraceEnabled, scalePrompt, submitAttempt, syncVisibleMidiNotes]);
 
   const micObservationRef = useRef(handleMicObservation);
   useEffect(() => {
@@ -1845,6 +1880,8 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     const midiController = new MidiAccessController({
       onPanic: () => {
         if (progressRef.current.settings.inputMode !== 'midi') return;
+        heldSince.current.clear()
+        livePort.current?.panic()
         pendingAdvanceRef.current = null;
         captureRef.current.clear();
         scaleCaptureRef.current.clear();
@@ -1894,7 +1931,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
   }, [listenForMidi, midiInputId, reconcileCarryoverDisplay, commitProgress, setPlayMidiNotes]);
 
   useEffect(() => {
-    if (inputMode !== 'mic') {
+    if (inputMode !== 'mic' || screen!=='practice') {
       micControllerRef.current?.stop();
       micControllerRef.current = null;
       return;
@@ -1907,7 +1944,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     micControllerRef.current = micController;
 
     void (async () => {
-      const granted = micEnabled || await microphonePermissionGranted();
+      const granted = micEnabledRef.current || await microphonePermissionGranted();
       if (granted && micControllerRef.current === micController) {
         void micController.start();
       }
@@ -1917,7 +1954,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
       micController.stop();
       micControllerRef.current = null;
     };
-  }, [inputMode, micEnabled]);
+  }, [inputMode, screen]);
 
   useEffect(() => {
     if (inputMode === 'mic') {
@@ -1936,7 +1973,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target) || document.querySelector('[aria-modal="true"]')) {
+      if (event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target) || document.querySelector('[aria-modal="true"],dialog[open]')) {
         return;
       }
 
@@ -2007,11 +2044,11 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
   }, [inputMode, releaseAllQwertyNotes]);
 
   const handleTouchNoteOn = useCallback((midi: number, velocity: number) => {
-    noteMessageRef.current(createSyntheticNoteMessage('note_on', midi, performance.now(), velocity));
+    noteMessageRef.current(createSyntheticNoteMessage('note_on', midi, performance.now(), velocity), true);
   }, []);
 
   const handleTouchNoteOff = useCallback((midi: number) => {
-    noteMessageRef.current(createSyntheticNoteMessage('note_off', midi, performance.now()));
+    noteMessageRef.current(createSyntheticNoteMessage('note_off', midi, performance.now()), true);
   }, []);
 
   useEffect(() => {
@@ -2057,14 +2094,14 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     }
   }, [playInputNotes]);
 
-  // Changing instrument disposes the old shared player; the replacement is created
-  // immediately when one already exists (the drawer interaction is the gesture), or
-  // lazily on the next gesture otherwise.
+  // Begin decoding before a gesture. The audio unlock still runs inside the gesture.
   useEffect(() => {
     const current = instrumentPlayerRef.current;
     if (!current) {
+      ensureInstrumentPlayer();
       return;
     }
+    if (current.id === progress.settings.instrument) return;
 
     previewRef.current.stop();
     previewRef.current.stopInputNotes();
@@ -2074,7 +2111,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     instrumentPlayerRef.current = next;
     previewRef.current.setInstrumentPlayer(next);
     current.dispose();
-  }, [progress.settings.instrument]);
+  }, [ensureInstrumentPlayer, progress.settings.instrument]);
 
   useEffect(() => {
     instrumentPlayerRef.current?.setVolume(volumeToDb(progress.settings.volume));
@@ -2190,8 +2227,8 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     commitProgress(next);
   }, [commitProgress]);
 
-  const togglePlayInputNotes = useCallback(() => {
-    if (progressRef.current.settings.inputMode === 'midi') {
+  const togglePlayInputNotes = useCallback((touchOnly = false) => {
+    if (!touchOnly && progressRef.current.settings.inputMode === 'midi') {
       setPlayMidiNotes(!midiPlaybackRef.current);
       return;
     }
@@ -2282,6 +2319,8 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
       return;
     }
 
+    heldSince.current.clear();
+    livePort.current?.panic();
     setPlayMidiNotes(false);
     previewRef.current.stopInputNotes();
     previewRef.current.setSustain(false);
@@ -2296,7 +2335,9 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
   }, [commitProgress, setPlayMidiNotes]);
 
   const enableMicrophone = useCallback(() => {
-    setMicEnabled(true);
+    micEnabledRef.current = true;
+    // Every tap retries, including after a denial or a change in iOS Settings.
+    void micControllerRef.current?.start();
   }, []);
 
   const selectMidiInput = useCallback((inputId: string | null) => {
@@ -2454,7 +2495,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
   useEffect(() => {
     const handleNavigationKeyStep = (event: KeyboardEvent) => {
       if (screen !== 'practice' || event.metaKey || event.ctrlKey || event.altKey || isTextInputTarget(event.target)
-        || document.querySelector('[aria-modal="true"]')) {
+        || document.querySelector('[aria-modal="true"],dialog[open]')) {
         return;
       }
 
@@ -2688,6 +2729,35 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     ? scaleExercisePickerItems
     : progressionExercisePickerItems;
 
+  function changeRoom(next:Room,selected?:Guide[]){
+    if(next===screen)return
+    // On initial load the lesson effect may have generated a phrase before the next render.
+    const currentPhrase = phraseRef.current
+    if(next==='improv')setImprovLine(selected??exerciseLine(currentPhrase,scalePrompt))
+    releaseAllQwertyNotes()
+    heldSince.current.clear()
+    previewRequestIdRef.current++
+    previewRef.current.stopInputNotes()
+    previewRef.current.setSustain(false)
+    previewRef.current.stop()
+    captureRef.current.clear()
+    micCaptureRef.current.clear()
+    scaleCaptureRef.current.clear()
+    if(screen==='practice')resetPracticeSurface(currentPhrase)
+    setScreen(next)
+    document.scrollingElement?.scrollTo?.(0, 0)
+  }
+
+  const openLinkedRoom = useEffectEvent(() => {
+    if (window.location.hash === '#improv') changeRoom('improv');
+  });
+  useEffect(() => {
+    const route = () => openLinkedRoom();
+    route();
+    window.addEventListener('hashchange', route);
+    return () => window.removeEventListener('hashchange', route);
+  }, []);
+
   if (screen === 'progress') {
     return (
       <ProgressScreen
@@ -2715,9 +2785,41 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
     );
   }
 
+  function openInput(){
+    setSettingsSection('input')
+    setSettingsOpen(true)
+  }
   return (
-    <>
-        <PracticeLayout
+    <div className="pg-app" style={appearance.palette} data-keys={appearance.keys} data-room={screen}>
+      <PianogamiBar
+        modal={collection}
+        room={screen}
+        skins={skins}
+        go={changeRoom}
+        openInput={openInput}
+        openDisplay={() => { setSettingsSection('display'); setSettingsOpen(true); }}
+        openSound={() => { setSettingsSection(null); setSettingsOpen(true); }}
+        input={inputMode === 'midi' ? (midiState.ready ? 'MIDI' : 'MIDI ?')
+          : inputMode === 'touch' ? 'Touch' : inputMode === 'qwerty' ? 'Keys' : 'Mic'}
+      />
+      {save.showRecovery && screen === 'practice' && (
+        <div className="recovery-hint">
+          <p role="status">Older practice is saved on this device.</p>
+          <button type="button" onClick={() => { setSettingsSection('account'); setSettingsOpen(true); }}>
+            Review
+          </button>
+          <button type="button" onClick={save.dismissRecovery}>Dismiss</button>
+        </div>
+      )}
+      {screen === 'explore' ? (
+        <Studio draft={draft} onDraft={setDraft} skin={skins.bird} practice={creditPlay} port={livePort}
+          onNoteOn={handleTouchNoteOn} onNoteOff={handleTouchNoteOff}
+          showBirds={() => collection.current?.showModal()} improv={line => changeRoom('improv', line)} />
+      ) : screen === 'improv' ? (
+        <Improv key={user?.id ?? 'guest'} port={livePort} line={improvLine} tempo={progress.settings.tempo}
+          input={inputMode} account={user?.id} onInput={openInput}
+          onNoteOn={handleTouchNoteOn} onNoteOff={handleTouchNoteOff} />
+      ) : <PracticeLayout
         exerciseMode={progress.exerciseConfig.mode}
         curriculumLabel={phrase?.selection === 'progress' ? 'Quick review'
           : activeBlock ? getContentBlock(activeBlock.id)?.label ?? 'Curriculum' : 'Curriculum'}
@@ -2740,8 +2842,8 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
         micState={micState}
         inputMode={inputMode}
         playInputNotes={playInputNotes}
-        onTouchNoteOn={inputMode === 'touch' ? handleTouchNoteOn : undefined}
-        onTouchNoteOff={inputMode === 'touch' ? handleTouchNoteOff : undefined}
+        onTouchNoteOn={inputMode !== 'mic' ? handleTouchNoteOn : undefined}
+        onTouchNoteOff={inputMode !== 'mic' ? handleTouchNoteOff : undefined}
         qwertyOctaveShift={qwertyOctaveShift}
         tempo={progress.settings.tempo}
         keyboardTargetNotes={showFlashcardScaffolding ? keyboardTargetNotes : []}
@@ -2797,14 +2899,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
         walkthroughStep={walkthroughStep}
         onAdvanceWalkthrough={advanceWalkthrough}
         onDismissWalkthrough={dismissWalkthrough}
-      />
-
-      {save.showRecovery && (
-        <div className="recovery-hint">
-          <p role="status">Older practice is saved on this device. Recover it in Settings → Account.</p>
-          <button type="button" onClick={save.dismissRecovery}>Dismiss</button>
-        </div>
-      )}
+      />}
 
       {settingsOpen ? (
         <PracticeSettingsDrawer
@@ -2819,6 +2914,7 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
           potentialPhraseVariants={potentialPhraseVariants}
           account={client || save.hasLegacy ? { client, email: user?.email, ...save } : null}
           theme={theme}
+          appearance={appearance}
           onSetTheme={setTheme}
           immersiveMode={progress.settings.immersiveMode}
           onToggleImmersiveMode={toggleImmersiveMode}
@@ -2849,14 +2945,14 @@ function Practice({ client, user }: { client: SupabaseClient | null; user: User 
           onSelectInputMode={selectInputMode}
           onSelectMidiInput={selectMidiInput}
           onEnableMicrophone={enableMicrophone}
-          onTogglePlayInputNotes={togglePlayInputNotes}
+          onTogglePlayInputNotes={() => togglePlayInputNotes()}
+          onToggleTouchPlayback={() => togglePlayInputNotes(true)}
           onSelectInstrument={selectInstrument}
           onPreviewInstrument={previewInstrument}
           onChangeVolume={changeVolume}
           onChangeMetronomeVolume={changeMetronomeVolume}
         />
       ) : null}
-      <RotateHint />
-    </>
+    </div>
   );
 }

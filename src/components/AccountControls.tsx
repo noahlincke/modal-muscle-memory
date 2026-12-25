@@ -92,7 +92,7 @@ export function AccountControls({ account }: { account: PracticeAccount }) {
       )}
       {client && <p className="settings-help">
         Practice without an account to keep saves on this device. Signing in syncs your email, practice settings,
-        mastery, unlocks, scores, timing and history with the same Supabase account as noah.lincke.org/mmm.
+        mastery, unlocks, scores, timing and history with your Pianogami account on Supabase.
         The app excludes audio, raw MIDI messages and input device IDs from cloud saves.
       </p>}
       {client && (signedIn ? (
@@ -122,7 +122,7 @@ export function AccountControls({ account }: { account: PracticeAccount }) {
           </p>
           <form className="settings-actions" onSubmit={event => {
             event.preventDefault();
-            const emailRedirectTo = native ? 'https://noah.lincke.org/mmm/' : new URL(import.meta.env.BASE_URL, window.location.origin).href;
+            const emailRedirectTo = native ? 'https://noah.lincke.org/pianogami/' : new URL(import.meta.env.BASE_URL, window.location.origin).href;
             void run(() => client.auth.signInWithOtp({ email: address.trim(), options: { emailRedirectTo } }),
               native ? 'Check your email for a code.' : 'Check your email for a sign-in link or code.');
           }}>

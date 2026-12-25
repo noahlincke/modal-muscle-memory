@@ -1,3 +1,5 @@
+import { inks, type useAppearance } from '../lib/useAppearance';
+import { AboutSettings } from './AboutSettings';
 import { AccountControls, type PracticeAccount } from './AccountControls';
 import { useContext, useMemo, useState } from 'react';
 import { BatterySettings } from '../lib/battery';
@@ -180,7 +182,9 @@ interface PracticeSettingsDrawerProps {
   onToggleExerciseLock: () => void;
   keyLocked: boolean;
   onToggleKeyLock: () => void;
-  initialSection?: 'input' | null;
+  initialSection?: 'input' | 'display' | 'account' | null;
+  appearance?: ReturnType<typeof useAppearance>;
+  onToggleTouchPlayback?: () => void;
   onClose: () => void;
   onOpenProgress: () => void;
   onSelectRhythm: (rhythm: RhythmFilterId) => void;
@@ -226,6 +230,8 @@ export function PracticeSettingsDrawer({
   keyLocked,
   onToggleKeyLock,
   initialSection,
+  appearance,
+  onToggleTouchPlayback,
   onClose,
   onOpenProgress,
   onSelectRhythm,
@@ -246,7 +252,7 @@ export function PracticeSettingsDrawer({
 }: PracticeSettingsDrawerProps) {
   const battery = useContext(BatterySettings);
   const [potentialDetailsOpen, setPotentialDetailsOpen] = useState(false);
-  const [section, setSection] = useState<'input' | 'sound' | 'practice' | 'display' | 'account'>(initialSection ?? 'sound');
+  const [section, setSection] = useState<'input' | 'sound' | 'practice' | 'display' | 'account' | 'about'>(initialSection ?? 'sound');
   const isImprovisationMode = progress.exerciseConfig.mode === 'improvisation';
   const config = progress.exerciseConfig;
   const activeVoicings = useMemo(
@@ -299,7 +305,7 @@ export function PracticeSettingsDrawer({
   const notePlayback = (
     <SwitchRow
       label={inputMode === 'midi' ? 'Play MIDI through the app' : 'Play my notes'}
-      help={inputMode === 'midi' ? 'Off on each connection. Your keyboard can still play its own sound.' : 'Hear the selected instrument as you play.'}
+      help={inputMode === 'midi' ? 'Off on each new connection.' : undefined}
       checked={inputMode === 'midi' ? playMidiNotes : progress.settings.playInputNotes}
       onChange={onTogglePlayInputNotes}
     />
@@ -324,7 +330,7 @@ export function PracticeSettingsDrawer({
         </header>
 
         <nav className="settings-tabs" aria-label="Settings sections">
-          {(['sound', 'input', 'practice', 'display', 'account'] as const).map(id =>
+          {(['sound', 'input', 'practice', 'display', 'account', 'about'] as const).map(id =>
             id === 'account' && !account ? null : (
               <button type="button" key={id} aria-label={`${id[0].toUpperCase() + id.slice(1)} preferences`} aria-pressed={id === section} onClick={() => setSection(id)}>
                 {id[0].toUpperCase() + id.slice(1)}
@@ -411,10 +417,11 @@ export function PracticeSettingsDrawer({
         </section>}
 
         {section === 'sound' && <section className="settings-section">
-          {inputMode === 'midi' && notePlayback}
+          {notePlayback}
+          {inputMode === 'midi' && onToggleTouchPlayback && <SwitchRow label="Onscreen keys"
+            checked={progress.settings.playInputNotes} onChange={onToggleTouchPlayback} />}
           <Row
             label="Instrument"
-            help={INSTRUMENTS.find((instrument) => instrument.id === progress.settings.instrument)?.description}
           >
             <select
               className="settings-select"
@@ -442,7 +449,7 @@ export function PracticeSettingsDrawer({
               aria-label="Master volume"
             />
           </Row>
-          <Row label="Tempo" help="Beats per minute">
+          <Row label="Tempo · BPM">
             <div className="stepper">
               <button type="button" aria-label="Slower tempo" onClick={() => onTempoChange(progress.settings.tempo - 1)}>−</button>
               <input className="stepper-value" type="number" min={40} max={220} aria-label="Tempo"
@@ -471,7 +478,7 @@ export function PracticeSettingsDrawer({
             />
           </Row>}
           <p className="settings-help">
-            <a href={`${import.meta.env.BASE_URL}sounds/CREDITS.md`} target="_blank" rel="noreferrer">Sound credits</a>
+            <button type="button" onClick={() => setSection('about')}>Sound credits</button>
           </p>
         </section>}
 
@@ -597,6 +604,24 @@ export function PracticeSettingsDrawer({
               onChange={onSetTheme}
             />
           </Row>
+          {appearance && <>
+            <div className="ink-editor">
+              <div className="ink-palette" role="group" aria-label="Accent color">
+                {inks.map(({name,hue})=><button key={name} type="button" title={name === 'Bird' ? 'Match the bird' : name}
+                  aria-label={name === 'Bird' ? 'Match the bird' : name} aria-pressed={appearance.hue === hue}
+                  onClick={()=>appearance.update({hue})}>
+                  <i style={{background:hue===null?'conic-gradient(#62bcac,#fbaf7d,#9385cc,#62bcac)':`hsl(${hue} 55% 62%)`}}/>
+                </button>)}
+              </div>
+              <input className="hue-strip" type="range" min="0" max="359" aria-label="Custom accent hue"
+                value={appearance.hue ?? 179} onChange={e=>appearance.update({hue:e.currentTarget.valueAsNumber})}/>
+            </div>
+            <Row label="Piano keys">
+              <Seg label="Piano keys" value={appearance.keys}
+                options={[{value:'pads',label:'Sculpted'},{value:'classic',label:'Classic'}]}
+                onChange={keys=>appearance.update({keys})}/>
+            </Row>
+          </>}
           {battery && <>
             <SwitchRow label="Show low battery"
               checked={battery.preferences.enabled}
@@ -637,6 +662,7 @@ export function PracticeSettingsDrawer({
         </section>}
 
         {section === 'account' && account && <AccountControls account={account} />}
+        {section === 'about' && <AboutSettings accounts={Boolean(account?.client)} />}
       </aside>
     </div>
   );

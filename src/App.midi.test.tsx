@@ -107,3 +107,86 @@ it('listens to muted MIDI for a Guided chord review and returns to scales when t
   expect(attack).not.toHaveBeenCalled();
   expect(loadProgressState().exerciseConfig.mode).toBe('scale');
 });
+
+it('moves from a lesson into ungraded Improv, saves the performance and replays without scoring', async () => {
+  localStorage.setItem('modal-muscle-memory-walkthrough-seen', 'done');
+  const bridge = window.mmmMidi = { inputs: [keys] } as NonNullable<Window['mmmMidi']>;
+  const { Band } = await import('./lib/improv/sound');
+  const start = vi.spyOn(Band.prototype, 'start').mockResolvedValue(true);
+  const time = vi.spyOn(Band.prototype, 'elapsed', 'get').mockReturnValue(1);
+  try {
+    const {container} = render(<App />);
+    const lesson = container.querySelector('.lesson-shapes b')?.textContent;
+    expect(lesson).toBeTruthy();
+    const before = loadProgressState().nodeMastery;
+    const click = (name:string) => fireEvent.click(screen.getByRole('button',{name}));
+    click('Improv');
+    expect(container.querySelector('.jam-title h2')?.textContent).toBe(lesson);
+    click('Shapes');
+    expect(container.querySelector('.jam-title')).toBeNull();
+    click('Blank');
+    expect(container.querySelector('.jam-wheel')).toBeNull();
+    expect(screen.getByLabelText('Grand staff, 0 notes')).toBeInTheDocument();
+    await act(async () => {click('Record');});
+    act(() => {
+      for (const midi of [60,64,67]) bridge.receive!('2', [0x90, midi, 100]);
+      bridge.receive!('2', [0xb0, 64, 127]);
+      for (const midi of [60,64,67]) bridge.receive!('2', [0x80, midi, 0]);
+    });
+    expect(screen.getByLabelText('Grand staff, 3 notes')).toBeInTheDocument();
+    expect(container.querySelector('.is-hit-wrong')).toBeNull();
+    click('Piano roll');
+    expect(screen.getByLabelText('Piano roll, 3 notes')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:/Stop/}));
+    const [take] = JSON.parse(localStorage.getItem('pianogami.takes.v1.guest')!);
+    expect(take.notes).toEqual([60,64,67].map(midi => expect.objectContaining({midi,end:1,velocity:100/127})));
+    click('Practice');
+    click('Improv');
+    fireEvent.change(screen.getByLabelText('Local takes'), {target:{value:'0'}});
+    await act(async () => {click('Replay');});
+    expect(start).toHaveBeenLastCalledWith(undefined,0.5,take.notes);
+    expect(loadProgressState().nodeMastery).toEqual(before);
+    expect(attack).not.toHaveBeenCalled();
+  } finally {
+    start.mockRestore();
+    time.mockRestore();
+  }
+});
+
+it('remembers the local ink and key shape and keeps onscreen sound separate from MIDI echo', () => {
+  localStorage.setItem('modal-muscle-memory-walkthrough-seen', 'done');
+  window.mmmMidi = { inputs: [keys] };
+  const button = (name: string) => screen.getByRole('button', { name });
+  const first = render(<App />);
+  fireEvent.click(button('Colors and display'));
+  fireEvent.click(button('Iris'));
+  fireEvent.click(button('Classic'));
+  first.unmount();
+  const second = render(<App />);
+  expect(second.container.querySelector('.pg-app')).toHaveAttribute('data-keys', 'classic');
+  fireEvent.click(button('Colors and display'));
+  expect(button('Iris')).toHaveAttribute('aria-pressed', 'true');
+  expect(button('Classic')).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(button('Sound preferences'));
+  const touch = screen.getByRole('checkbox', { name: 'Onscreen keys' });
+  const echo = screen.getByRole('checkbox', { name: 'Play MIDI through the app' });
+  expect(touch).toBeChecked();
+  expect(echo).not.toBeChecked();
+  fireEvent.click(echo);
+  fireEvent.click(touch);
+  expect(touch).not.toBeChecked();
+  expect(echo).toBeChecked();
+});
+
+it('plays simultaneous Explore keys through the selected instrument, independent of MIDI echo', () => {
+  localStorage.setItem('modal-muscle-memory-walkthrough-seen', 'done');
+  window.mmmMidi = { inputs: [keys] };
+  const { container } = render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  const chord = [60, 62, 64, 67, 69].map(n => container.querySelector(`.pg-keys [data-midi="${n}"]`)!);
+  chord.forEach((key, i) => fireEvent.pointerDown(key, { pointerId: i + 1, pointerType: 'touch' }));
+  expect(attack).toHaveBeenCalledTimes(5);
+  for (const key of chord) expect(key).toHaveAttribute('data-playing', 'true');
+  chord.forEach((key, i) => fireEvent.pointerUp(key, { pointerId: i + 1, pointerType: 'touch' }));
+  for (const key of chord) expect(key).toHaveAttribute('data-playing', 'false');
+});

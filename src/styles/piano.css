@@ -126,12 +126,18 @@
   border-top: 1px solid var(--line);
 }
 
-.piano-stage.is-playable {
-  touch-action: none;
-  user-select: none;
+.piano-view,
+.piano-view * {
   -webkit-user-select: none;
+  user-select: none;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+.piano-stage.is-playable,
+.piano-stage.is-playable * {
+  touch-action: none;
+  -webkit-user-drag: none;
   cursor: pointer;
 }
 
@@ -154,6 +160,18 @@
   left: 0;
   height: 62.5%;
   width: 100%;
+}
+
+/* Allow hits between the sharps to reach the white keys under this layer.
+   Keep these rules scoped to the piano, since QwertyView shares the rows. */
+.piano-stage .piano-black-row,
+.piano-stage .piano-key > * {
+  pointer-events: none;
+}
+
+.piano-stage .piano-key.black {
+  pointer-events: auto;
+  translate: -50% 0;
 }
 
 .piano-key {
@@ -182,15 +200,11 @@
   z-index: 3;
 }
 
-.piano-key.is-pressed {
-  transform: translateY(1px);
-}
-
-.piano-key.white.is-pressed {
+.piano-key:where(.white).is-pressed {
   background: color-mix(in srgb, var(--signal) 24%, var(--key-white));
 }
 
-.piano-key.black.is-pressed {
+.piano-key:where(.black).is-pressed {
   background: color-mix(in srgb, var(--signal) 34%, var(--key-black));
 }
 
@@ -203,6 +217,53 @@
 
 .piano-key.is-hit-wrong {
   background: var(--bad);
+}
+
+/* Only the cap lighting changes on press. Moving the hit surface makes a
+   resting finger at the edge switch pitches as the key goes down. */
+:where(.piano-stage:not([data-keys='classic'] *)) .piano-key.white {
+  border-radius: 0 0 7px 7px;
+  border-color: color-mix(in srgb, var(--key-white-shade) 80%, var(--key-black));
+  box-shadow: inset 0 -3px 0 #6b4e2926, inset 0 -4px 0 #ffffff80;
+}
+
+:where(.piano-stage:not([data-keys='classic'] *)) .piano-key::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, #684c3021, #95764907 16%, transparent 58%, #fffefa47 90%, #c1995a0d),
+    linear-gradient(90deg, #95755014, transparent 12%, transparent 84%, #97734614);
+}
+
+:where(.piano-stage:not([data-keys='classic'] *)) .piano-black-row {
+  filter: drop-shadow(0 2px 1.5px #291d1040);
+}
+
+/* The stem retains the classic width, so the scale guides line up. Widen
+   only the finger pad. Clipping the actual key gives elementFromPoint the
+   same silhouette as the player sees, including the white-key shoulders. */
+:where(.piano-stage:not([data-keys='classic'] *)) .piano-key.black {
+  --black-stem-ratio: 0.72;
+  clip-path: polygon(
+    14% 0, 86% 0, 86% 36%, 87% 43%, 90% 49%, 96% 57%, 99% 63%, 100% 69%,
+    100% 100%, 0 100%, 0 69%, 1% 63%, 4% 57%, 10% 49%, 13% 43%, 14% 36%
+  );
+  border-radius: 0 0 32% 32% / 0 0 11px 11px;
+  box-shadow: inset 0 -4px 0 #0006, inset 0 -5px 0 #ffffff21;
+}
+
+:where(.piano-stage:not([data-keys='classic'] *)) .piano-key.black::before {
+  background:
+    linear-gradient(180deg, #0005, transparent 14%, transparent 47%, #ffffff14 74%, transparent 97%),
+    linear-gradient(90deg, #0007, #ffffff10 10%, #ffffff21 18%, #ffffff08 37%, transparent 75%, #0007);
+}
+
+:where(.piano-stage:not([data-keys='classic'] *)) .piano-key.is-pressed::before {
+  background: linear-gradient(180deg, #241a1038, transparent 33%, #241a101a);
+  box-shadow: inset 0 -1px 0 #0003, inset 0 4px 8px #0002;
 }
 
 /* Scale bands sit as 3px strips at the top edge so they never cover the

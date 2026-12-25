@@ -1,8 +1,8 @@
 RewriteEngine On
-RewriteBase /mmm/
+RewriteBase /pianogami/
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule . /mmm/index.html [L]
+RewriteRule . /pianogami/index.html [L]
 
 # Keep the published app intact and avoid third-party scripts on sign-in pages.
 <IfModule mod_headers.c>

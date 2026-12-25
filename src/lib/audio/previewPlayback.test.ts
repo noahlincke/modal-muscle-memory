@@ -184,6 +184,48 @@ describe('PreviewPlayback', () => {
     }
   });
 
+  it('waits for real samples before starting the reference or its clicks', async () => {
+    const preview = new PreviewPlayback();
+    let finish!: () => void;
+    const loaded = new Promise<void>((resolve) => { finish = resolve; });
+    const player = { ...makePlayerMock(), loaded };
+    preview.setInstrumentPlayer(player);
+    const run = preview.playPhrase(phrase, { withMetronome: true });
+    await vi.waitFor(() => expect(toneState.clickSynths).toHaveLength(1));
+    expect(toneState.transportStarts).toBe(0);
+    expect(player.noteOnCalls).toEqual([]);
+    finish();
+    await run;
+    expect(toneState.transportStarts).toBe(1);
+    expect(player.noteOnCalls).toHaveLength(4);
+  });
+
+  it('cancels a preview immediately even if a sample download never settles', async () => {
+    const preview = new PreviewPlayback();
+    const player = { ...makePlayerMock(), loaded: new Promise<void>(() => {}) };
+    preview.setInstrumentPlayer(player);
+    const run = preview.playPhrase(phrase);
+    preview.stop();
+    await run;
+    expect(toneState.transportStarts).toBe(0);
+  });
+
+  it('can sound the same input pitch after a preview stop or a player change', () => {
+    const preview = new PreviewPlayback();
+    const first = makePlayerMock();
+    const second = makePlayerMock();
+    preview.setInstrumentPlayer(first);
+    preview.playInputNote(60);
+    preview.playInputNote(60);
+    expect(first.noteOnCalls).toHaveLength(1);
+    preview.stop();
+    preview.playInputNote(60);
+    expect(first.noteOnCalls).toHaveLength(2);
+    preview.setInstrumentPlayer(second);
+    preview.playInputNote(60);
+    expect(second.noteOnCalls).toHaveLength(1);
+  });
+
   it('routes MIDI CC64 sustain to the shared player', () => {
     const message = parseMidiMessage(new Uint8Array([0xb0, 64, 127]), 0);
     if (message.type !== 'sustain') {

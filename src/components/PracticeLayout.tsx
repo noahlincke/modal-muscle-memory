@@ -1,5 +1,9 @@
+import {PracticeRhythm} from './PracticeRhythm';
+import { Wheel, Silhouette } from '../dev/pianogami/Wheel';
+import { names } from '../dev/pianogami/music';
+import { exerciseLine } from '../lib/improv/guide';
 import { Fragment, useState } from 'react';
-import { BatteryIndicator } from './BatteryIndicator';
+import { Glyph } from './Glyph';
 import { getScaleOption } from '../content/scales';
 import { CONTENT_BLOCKS, getContentBlock } from '../content/curriculum';
 import { CIRCLE_OF_FIFTHS_CLOCKWISE } from '../content/keys';
@@ -237,6 +241,11 @@ export function PracticeLayout({
   onAdvanceWalkthrough,
   onDismissWalkthrough,
 }: PracticeLayoutProps) {
+  const [fifths,setFifths] = useState(true);
+  const line=exerciseLine(phrase,scalePrompt);
+  const guide=line[scalePrompt?0:currentEventIndex]
+  const register=scalePrompt?scalePrompt.noteSequence.map(n=>n.midi):line.flatMap(step=>step.notes)
+  const center=register.length?(Math.min(...register)+Math.max(...register))/2:60
   const hasPrimaryPrompt = Boolean(phrase || scalePrompt);
   const currentEvent = phrase ? phrase.events[currentEventIndex] : null;
   const currentToken = currentEvent ? phrase?.tokensById[currentEvent.chordTokenId] ?? null : null;
@@ -258,6 +267,7 @@ export function PracticeLayout({
   const showPerformanceStats = exerciseMode !== 'improvisation' && exerciseMode !== 'scale';
   const isFlashcardMode = exerciseMode === 'chord_flashcards';
   const isStandalonePromptMode = isFlashcardMode || isScaleMode;
+  const showWheel=guide && (!isFlashcardMode||showFlashcardScaffolding) && (circleVisualizationMode!=='hidden'||isScaleMode);
   const [openPicker, setOpenPicker] = useState<'exercise' | 'key' | 'content' | 'lesson' | null>(null);
   const midiDeviceName = midiState.activeInputId
     ? midiState.inputs.find((input) => input.id === midiState.activeInputId)?.name ?? null
@@ -313,7 +323,7 @@ export function PracticeLayout({
                 }}
                 aria-label="Choose content" title="Curriculum and practice mode"
               >
-                <span>{modeLabel} <span aria-hidden="true">⌄</span></span>
+                <Glyph name="library"/><span>{modeLabel}</span>
                 <strong>{curriculumLabel}{config.enabledContentBlockIds.length > 1 ? ` +${config.enabledContentBlockIds.length - 1}` : ''}</strong>
               </button>
               {walkthroughStep === 'content' && walkthroughMessage ? (
@@ -412,7 +422,6 @@ export function PracticeLayout({
         </nav>
 
         <div className="topbar-actions">
-          <BatteryIndicator />
           {metronomeEnabled && <button type="button" className="tempo-live" aria-label="Stop metronome"
             title="Stop metronome" onClick={onToggleMetronome}>♩ {tempo}</button>}
           <button type="button" className="open-lesson" aria-label="Why this?" title="Why this? Explore the circle of fifths"
@@ -443,6 +452,7 @@ export function PracticeLayout({
             title="Input settings"
           >
             <span className="input-dot" data-state={inputDotState} aria-hidden="true" />
+            <Glyph name={inputMode==='mic'?'mic':inputMode==='touch'?'touch':'midi'}/>
             <span className="input-indicator-label">{inputLabel}</span>
           </button>
 
@@ -545,7 +555,7 @@ export function PracticeLayout({
 
       {walkthroughActive ? <div className="walkthrough-overlay" aria-hidden="true" /> : null}
 
-      <div className={`practice-workstack ${(circleVisualizationMode === 'hidden' || isStandalonePromptMode) ? 'is-circle-hidden' : ''}`.trim()}>
+      <div data-keys-visible={keyboardVisible} className={`practice-workstack ${!showWheel ? 'is-circle-hidden' : ''}`.trim()}>
         <div
           className={`practice-notation-slot ${!isStandalonePromptMode ? 'is-circle-cycle-target' : ''}`.trim()}
           role={!isStandalonePromptMode ? 'button' : undefined}
@@ -587,9 +597,19 @@ export function PracticeLayout({
           ) : null}
         </div>
 
-        {circleVisualizationMode !== 'hidden' && !isStandalonePromptMode ? (
+        {showWheel ? (
           <aside className="practice-sidebar">
-            <CircleOfFifths
+            {circleVisualizationMode!=='chord_arrows'||isStandalonePromptMode?<div className="pg lesson-fold">
+              <Wheel pitches={guide.notes} root={guide.root} spelling={guide.spellings} mode="Exercise" fifths={fifths}
+                fold={()=>setFifths(!fifths)} onPitch={n=>onHearInterval(names[n])}
+                sounding={[...activeNotes]} veil={false} clues={[]}/>
+              <div className="lesson-shapes">
+                <b>{guide.symbol}</b>
+                <span>{guide.spellings.join(' · ')}</span>
+                {line.length>1 && <div className="lesson-line">{line.map((step,i)=>
+                  <span key={i} aria-current={i===currentEventIndex?'step':undefined}><Silhouette chord={step} fifths={fifths}/>{step.symbol}</span>)}</div>}
+              </div>
+            </div>:<CircleOfFifths
               currentTonic={phrase?.tonic ?? null}
               currentChordRoot={currentToken?.pitchClasses[0] ?? null}
               currentChordPitchClasses={currentToken?.pitchClasses ?? []}
@@ -597,7 +617,7 @@ export function PracticeLayout({
               symbol={currentToken?.symbol}
               activeNotes={activeNotes}
               onHearInterval={onHearInterval}
-            />
+            />}
           </aside>
         ) : null}
 
@@ -641,6 +661,8 @@ export function PracticeLayout({
                 tonic={scalePrompt?.tonic ?? phrase?.tonic ?? null}
                 mode={exerciseMode}
                 clef={clef}
+                rhythm={metronomeEnabled ? null : <PracticeRhythm tempo={tempo} />}
+                centerMidi={center}
                 minMidi={minMidi}
                 maxMidi={maxMidi}
                 targetNotes={keyboardTargetNotes}

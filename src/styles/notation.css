@@ -1,52 +1,42 @@
-.notation-strip {
+.practice-notation-slot .notation-strip {
   position: relative;
   min-width: 0;
+  min-height: 0;
   flex: 1 1 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  min-height: 314px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  justify-content: flex-start;
 }
 
-.notation-strip.improvisation.bass {
-  min-height: 360px;
-}
-
-.notation-strip.improvisation.treble {
-  min-height: 364px;
-}
-
-.notation-strip-canvas {
-  /* The scale HUD is the first DOM child; keep the staff above it visually. */
+/* Keep the measured box independent of the SVG's intrinsic size. The HUD
+   stays in normal flow, reserving its own space below the music. */
+.notation-strip .notation-strip-canvas {
+  position: relative;
   order: -1;
   width: 100%;
-  display: flex;
-  justify-content: center;
+  min-height: 0;
+  flex: 1 1 0;
 }
 
-/* VexFlow renders the glyphs as SVG text. Outline the noteheads without
-   thickening the staff or filling in the hollow half and whole notes. */
-.notation-strip-canvas .vf-notehead text,
-.notation-strip-canvas .vf-notehead path {
-  paint-order: stroke fill;
-  stroke: var(--ink);
-  stroke-width: 1.35px;
-  stroke-linejoin: round;
+.notation-strip .notation-strip-canvas > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  text-rendering: geometricPrecision;
+}
+
+.notation-strip-canvas .vf-stave path {
+  stroke: color-mix(in srgb, var(--ink) 62%, transparent);
 }
 
 .notation-strip-canvas .vf-stem path {
   stroke: var(--ink);
-  stroke-width: 1.8px;
+  stroke-width: 1.25px;
 }
 
-/* In flow directly under the staff (--s-4 below the canvas), so the slack in
-   the tall notation slot collects below this line instead of between it and
-   the keyboard. The canvas is the first flex child (see the strip above). */
 .notation-scale-hud {
-  margin-top: var(--s-4);
+  margin-top: var(--s-2);
   display: grid;
   gap: var(--s-1);
   justify-items: start;

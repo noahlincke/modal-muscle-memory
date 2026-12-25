@@ -34,7 +34,7 @@ final class MidiInput {
 
     func start() {
         guard client == 0 else { return }
-        let result = MIDIClientCreateWithBlock("Practice" as CFString, &client) { [weak self] _ in
+        let result = MIDIClientCreateWithBlock("Pianogami" as CFString, &client) { [weak self] _ in
             DispatchQueue.main.async { self?.refresh() }
         }
         diagnose("client \(result)")
