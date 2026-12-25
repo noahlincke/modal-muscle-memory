@@ -1,6 +1,6 @@
 # iPhone and iPad practice
 
-The iOS and iPadOS 16+ host serves the production practice bundle from `practice://app` in WKWebView. Only this host injects `window.mmmMidi`. CoreMIDI delivers MIDI 1.0 channel messages to the existing MIDI parser, chord/scale capture and preview. The normal browser build still uses Web MIDI. No web server, MIDI output, Bluetooth pairing UI or cloud login is required.
+The iOS and iPadOS 16+ host serves the production practice bundle from `practice://app` in WKWebView. This host and the [Mac Catalyst app](../README.md#mac-app) inject `window.mmmMidi`. CoreMIDI delivers MIDI 1.0 channel messages to the existing MIDI parser, chord/scale capture and preview. The normal browser build still uses Web MIDI. No web server, MIDI output, Bluetooth pairing UI or cloud login is required.
 
 ## Build and check without a device
 
@@ -21,11 +21,21 @@ npm run test:run -- --maxWorkers=2
 
 The generated project and `ipad/dist` are ignored. Rebuild the bundle after web edits and regenerate the project after adding Swift files. The Swift check covers iOS bundle path normalization, traversal rejection and two synthetic CoreMIDI packets without opening a MIDI port. Vitest injects the matching byte format into the native controller and checks capture state. To verify WKWebView startup on hardware, launch a Debug build with the Xcode argument `--check-render` and check the console for `Practice render` with a mounted root, buttons, styles and MIDI.
 
+## Check piano audio after switching apps
+
+After building the iOS bundle, use `xcrun simctl list devices available` to find an iPhone 17 simulator. Run `bash scripts/ios-audio/run.sh <simulator-udid>` from the repository root. The test uses a temporary Xcode project and separate simulator bundle identifier. It meters the signal before a muted output and leaves the distribution bundle and system volume alone.
+
+The test holds a piano key in Practice and Blank Improv before and after returning from Home. It checks for real sample starts, audio output, unwanted oscillator starts and selection. It also dispatches five simultaneous DOM pointers and checks that all five notes release. On a phone and tablet, repeat the holds with real fingers and listen through the speaker and headphones. Test the first note after switching audio routes as well.
+
+## Release checks and TestFlight builds
+
+The `PracticeUITests` scheme covers settings, credits, rotation, the microphone switch, and MIDI input, export, relaunch and deletion. It installs a small `TestKeyboard` app that publishes a CoreMIDI source. The simulator supplies a mock microphone and never shows the iOS permission prompt, so check the prompt and a denial on a device.
+
 ## Optional account sync
 
 `npm run build:ios` makes the offline bundle even when the web project has Supabase settings. For a sync-capable build, set the **same** HTTPS project URL and publishable key as the web app in the ignored `.env.local`, then run `npm run build:ios -- --sync` before building in Xcode. Never put a service-role key in a client build. The script limits web content connections to local resources and, only in that build, the configured Supabase origin. This is separate from the CoreMIDI input bridge. The bridge can receive an existing system network MIDI session with a connected peer. It sends no MIDI output.
 
-In Supabase, the magic link and account confirmation email templates need `{{ .Token }}` for code entry. Keep `{{ .ConfirmationURL }}` for browser sign-in and allow `https://noah.lincke.org/mmm/` as a redirect. Native uses **Settings → Account → Email code** and **Sign in & sync**. Browser links cannot sign in the embedded view. The app does not read your mail. Rebuilding offline disables account networking and leaves local copies in place.
+In Supabase, the magic link and account confirmation email templates need `{{ .Token }}` for code entry. Keep `{{ .ConfirmationURL }}` for browser sign-in and allow `https://noah.lincke.org/pianogami/` and `https://pianogami.com/` as redirects. Native uses **Settings → Account → Email code** and **Sign in & sync**. Browser links cannot sign in the embedded view. The app does not read your mail. Rebuilding offline disables account networking and leaves local copies in place.
 
 With a disposable test account, start a new exercise on the web, wait for Synced, sign in by code on the phone and check the practice set and history. Disconnect, practice on both devices, reconnect and verify that both attempts appear after Sync Now. Check that input mode stays local. Sign out to return to the guest save. Confirm that a second account starts independently. Test account linking and real mail delivery only in a configured environment.
 

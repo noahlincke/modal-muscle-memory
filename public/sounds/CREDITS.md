@@ -1,6 +1,6 @@
 # Sound credits
 
-Self-hosted instrument samples for modal-muscle-memory. Every asset lives in
+Self-hosted instrument samples for Pianogami. Every asset lives in
 this directory as `sounds/<instrument>/<midi>.mp3` — one mono 44.1 kHz MP3
 (128 kbps) every 3 semitones, named by MIDI note number. No runtime CDN
 fetches; everything is served from this app.

@@ -2,3 +2,15 @@ RewriteEngine On
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule . /index.html [L]
+
+# Keep the published app intact and avoid third-party scripts on sign-in pages.
+<IfModule mod_headers.c>
+  <Files "index.html">
+    Header set Cache-Control "public, no-cache, no-transform"
+    Header set Content-Security-Policy "script-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'"
+    Header set Referrer-Policy "no-referrer"
+  </Files>
+</IfModule>
+<IfModule mod_mime.c>
+  AddType application/manifest+json .webmanifest
+</IfModule>

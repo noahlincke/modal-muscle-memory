@@ -41,6 +41,7 @@ export class PreviewPlayback {
 
   /** Attach the app-wide instrument player (user notes and reference share one voice). */
   setInstrumentPlayer(player: InstrumentPlayer | null): void {
+    if (this.instrumentPlayer !== player) this.stopInputNotes();
     this.instrumentPlayer = player;
   }
 
@@ -61,6 +62,14 @@ export class PreviewPlayback {
       this.preparePromise = this.doPrepare();
     }
     return this.preparePromise;
+  }
+
+  /** A stopped preview should release its caller even if a download is stalled. */
+  private waitForVoices(player: InstrumentPlayer | null): Promise<unknown> {
+    return Promise.race([
+      Promise.all([this.prepare(), player?.loaded]),
+      new Promise<void>((resolve) => { this.pendingResolve = resolve; }),
+    ]);
   }
 
   private async doPrepare(): Promise<void> {
@@ -116,10 +125,10 @@ export class PreviewPlayback {
   ): Promise<void> {
     this.stop();
     const runId = this.runId;
-    await this.prepare();
     const player = this.instrumentPlayer;
+    await this.waitForVoices(player);
     const Tone = this.tone;
-    if (!player || !Tone || this.runId !== runId) {
+    if (!player || this.instrumentPlayer !== player || !Tone || this.runId !== runId) {
       return;
     }
 
@@ -183,10 +192,10 @@ export class PreviewPlayback {
   ): Promise<void> {
     this.stop();
     const runId = this.runId;
-    await this.prepare();
     const player = this.instrumentPlayer;
+    await this.waitForVoices(player);
     const Tone = this.tone;
-    if (!player || !Tone || this.runId !== runId) {
+    if (!player || this.instrumentPlayer !== player || !Tone || this.runId !== runId) {
       return;
     }
 
@@ -229,6 +238,7 @@ export class PreviewPlayback {
       this.completionTimeoutId = null;
     }
 
+    this.activeInputNotes.clear();
     this.instrumentPlayer?.releaseAll();
     this.clickSynth?.triggerRelease();
 

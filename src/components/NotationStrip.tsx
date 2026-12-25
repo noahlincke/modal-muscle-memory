@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { Accidental, Dot, Formatter, Renderer, Stave, StaveNote, StaveTie, Voice } from 'vexflow';
 import { getScaleOption } from '../content/scales';
 import { intervalColorForTonicAndRoot } from '../lib/theory/intervalRing';
-import { displayMusicText } from '../lib/theory/noteUtils';
-import { midiToPitchClass, octaveForSpellingAtMidi } from '../lib/theory/noteUtils';
+import { displayMusicText, midiToPitchClass, octaveForSpellingAtMidi } from '../lib/theory/noteUtils';
 import { resolveRomanToChord } from '../lib/theory/roman';
 import type { ExerciseMode, Phrase, ScalePrompt } from '../types/music';
 
@@ -20,53 +19,10 @@ interface NotationStripProps {
   theme: 'light' | 'dark' | 'focus';
 }
 
-const TOUCH_LANDSCAPE_QUERY = '(pointer: coarse) and (orientation: landscape)';
-const CANVAS_UI_FONT = '13px system-ui, sans-serif';
-const CANVAS_SERIF_FONT = '"Source Serif 4", Georgia, serif';
-
-function resolveTokenColor(value: string): string {
-  if (typeof window === 'undefined') {
-    return value;
-  }
-
-  const match = value.match(/^var\((--[a-z0-9-]+)\)$/i);
-  if (!match) {
-    return value;
-  }
-
-  const computed = getComputedStyle(document.documentElement).getPropertyValue(match[1]).trim();
-  return computed || value;
-}
-
-function notationPalette(): {
-  ink: string;
-  completedInk: string;
-} {
-  return {
-    ink: resolveTokenColor('var(--ink)'),
-    completedInk: resolveTokenColor('var(--ink-3)'),
-  };
-}
-
-function useThemeAttributeVersion(): number {
-  const [version, setVersion] = useState(0);
-
-  useEffect(() => {
-    if (typeof MutationObserver === 'undefined') {
-      return undefined;
-    }
-
-    const observer = new MutationObserver(() => setVersion((previous) => previous + 1));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => observer.disconnect();
-  }, []);
-
-  return version;
-}
-
-function chordLabelFontSize(exerciseMode: ExerciseMode): number {
-  return exerciseMode === 'chord_flashcards' ? 18 : 24;
-}
+const CHORD_FONT = '600 16px "Source Serif 4", Georgia, serif';
+const FINGER_FONT = '600 12px system-ui, sans-serif';
+const EMPTY_SCALE_NOTES = new Set<number>();
+const NOTE_GAP = 9;
 
 function durationFromBeats(durationBeats: number): string {
   if (durationBeats === 4) return 'w';
@@ -169,15 +125,6 @@ function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
 }
 
-function countAccidentals(noteSpelling: string): number {
-  const accidentalMatch = noteSpelling.match(/[#b]+/g);
-  if (!accidentalMatch) {
-    return 0;
-  }
-
-  return accidentalMatch.join('').length;
-}
-
 interface ScaleDisplay {
   rootPitchClass: string;
   primaryLabel: string | null;
@@ -231,31 +178,13 @@ export function NotationStrip({
   hasCompatiblePhrases,
   currentEventIndex,
   completedEventIds,
-  completedScaleNoteIndices = new Set<number>(),
+  completedScaleNoteIndices = EMPTY_SCALE_NOTES,
   currentScaleNoteIndex = 0,
   clef,
   exerciseMode,
   theme,
 }: NotationStripProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const themeAttributeVersion = useThemeAttributeVersion();
-  const touchLandscapeQuery = useMemo(
-    () => (typeof window.matchMedia === 'function' ? window.matchMedia(TOUCH_LANDSCAPE_QUERY) : null),
-    [],
-  );
-  const [isTouchLandscape, setIsTouchLandscape] = useState(() => touchLandscapeQuery?.matches ?? false);
-
-  useEffect(() => {
-    if (!touchLandscapeQuery) {
-      return undefined;
-    }
-
-    const update = () => setIsTouchLandscape(touchLandscapeQuery.matches);
-    update();
-    touchLandscapeQuery.addEventListener('change', update);
-    return () => touchLandscapeQuery.removeEventListener('change', update);
-  }, [touchLandscapeQuery]);
-
   const currentStepIndex = phrase?.events[currentEventIndex]?.progressionStepIndex ?? currentEventIndex;
   const currentScaleDisplay = useMemo(
     () => (phrase && exerciseMode === 'improvisation' ? scaleDisplayForStep(phrase, currentStepIndex) : null),
@@ -266,359 +195,47 @@ export function NotationStrip({
     [phrase, exerciseMode, currentStepIndex],
   );
 
-  useEffect(() => {
-    if (!containerRef.current) {
+  useLayoutEffect(() => {
+    const canvas = containerRef.current;
+    if (!canvas) return;
+
+    const scale = exerciseMode === 'scale' ? scalePrompt : null;
+    const barCount = scale ? Math.ceil(scale.noteSequence.length / 4) : Math.max(0, ...(phrase?.events.map(event => event.bar) ?? []));
+    const focus = scale ? Math.floor(currentScaleNoteIndex / 4) : (phrase?.events[currentEventIndex]?.bar ?? 1) - 1;
+    if (!barCount) {
+      canvas.replaceChildren();
       return;
     }
 
-    containerRef.current.innerHTML = '';
-
-    if (exerciseMode === 'scale' && scalePrompt) {
-      const renderer = new Renderer(containerRef.current, Renderer.Backends.SVG);
-      const { ink: notationInk, completedInk: notationCompletedInk } = notationPalette();
-      const notes = scalePrompt.noteSequence;
-      const barCount = Math.max(1, Math.ceil(notes.length / 4));
-      const containerWidth = Math.max(containerRef.current.clientWidth, 960);
-      const horizontalPadding = 52;
-      const rightEdgePadding = 44;
-      const width = containerWidth;
-      const availableContentWidth = width - horizontalPadding - rightEdgePadding;
-      const height = isTouchLandscape ? 180 : 306;
-      const staveY = isTouchLandscape ? 62 : 96;
-      const fingerLabelOffset = scalePrompt.hand === 'lh' ? 34 : -30;
-      const barWeights = Array.from({ length: barCount }, (_, barIndex) => {
-        const noteSlice = notes.slice(barIndex * 4, (barIndex + 1) * 4);
-        const accidentalCount = noteSlice.reduce((count, note) => count + countAccidentals(note.spelling), 0);
-        const noteDensityWeight = Math.max(0, noteSlice.length - 1) * 0.03;
-        const accidentalWeight = accidentalCount * 0.08;
-        const clefAndTimeSignatureWeight = barIndex === 0 ? 0.34 : 0;
-        return 1 + noteDensityWeight + accidentalWeight + clefAndTimeSignatureWeight;
-      });
-      const totalWeight = barWeights.reduce((sum, weight) => sum + weight, 0);
-      const barWidths = barWeights.map((weight) => Math.floor((availableContentWidth * weight) / totalWeight));
-      const assignedWidth = barWidths.reduce((sum, barWidth) => sum + barWidth, 0);
-      barWidths[barWidths.length - 1] += availableContentWidth - assignedWidth;
-      const contentStartX = Math.max(32, Math.floor((width - availableContentWidth - rightEdgePadding) / 2));
-      const barStartXs = barWidths.reduce<number[]>((positions, _barWidth, index) => {
-        if (index === 0) {
-          positions.push(contentStartX);
-        } else {
-          positions.push(positions[index - 1] + barWidths[index - 1]);
-        }
-        return positions;
-      }, []);
-
-      renderer.resize(width, height);
-      const context = renderer.getContext();
-      context.setFillStyle(notationInk);
-      context.setStrokeStyle(notationInk);
-
-      for (let bar = 0; bar < barCount; bar += 1) {
-        const barWidth = barWidths[bar];
-        const x = barStartXs[bar];
-        const stave = new Stave(x, staveY, barWidth - 12);
-        if (bar === 0) {
-          stave.addClef(clef).addTimeSignature('4/4');
-        }
-        stave.setContext(context).draw();
-
-        const noteSlice = notes.slice(bar * 4, (bar + 1) * 4);
-        const renderedNotes: Array<{
-          staveNote: StaveNote;
-          finger: number;
-          noteIndex: number;
-        }> = [];
-
-        noteSlice.forEach((note, noteOffset) => {
-          const noteIndex = (bar * 4) + noteOffset;
-          const vexKey = spelledMidiToVexKey(note.spelling, note.midi);
-          const staveNote = new StaveNote({
-            clef,
-            keys: [vexKey.key],
-            duration: 'q',
-          });
-          if (vexKey.accidental) {
-            staveNote.addModifier(new Accidental(vexKey.accidental), 0);
-          }
-
-          const intervalColor = resolveTokenColor(
-            intervalColorForTonicAndRoot(scalePrompt.tonic, midiToPitchClass(note.midi)),
-          );
-          const isCompleted = completedScaleNoteIndices.has(noteIndex);
-          const isCurrent = noteIndex === currentScaleNoteIndex;
-          const noteColor = isCompleted
-            ? notationCompletedInk
-            : noteInk(intervalColor, isCurrent);
-          staveNote.setStyle({ fillStyle: noteColor, strokeStyle: notationInk });
-
-          renderedNotes.push({
-            staveNote,
-            finger: note.finger,
-            noteIndex,
-          });
-        });
-
-        if (renderedNotes.length < 4) {
-          for (let restIndex = renderedNotes.length; restIndex < 4; restIndex += 1) {
-            renderedNotes.push({
-              staveNote: new StaveNote({
-                clef,
-                keys: [restKeyForClef(clef)],
-                duration: 'qr',
-              }),
-              finger: 0,
-              noteIndex: -1,
-            });
-          }
-        }
-
-        const voice = new Voice({ numBeats: 4, beatValue: 4 });
-        voice.addTickables(renderedNotes.map((entry) => entry.staveNote));
-        new Formatter().joinVoices([voice]).format([voice], Math.max(188, barWidth - (bar === 0 ? 154 : 58)));
-        voice.draw(context, stave);
-
-        renderedNotes.forEach((entry) => {
-          if (entry.noteIndex < 0 || entry.finger <= 0) {
-            return;
-          }
-
-          const fingerText = String(entry.finger);
-          const noteHeadCenterX = (entry.staveNote.getNoteHeadBeginX() + entry.staveNote.getNoteHeadEndX()) / 2;
-          const yPos = (entry.staveNote.getYs()[0] ?? staveY) + fingerLabelOffset;
-          context.setFont(CANVAS_UI_FONT);
-          context.setFillStyle(notationInk);
-          const xPos = noteHeadCenterX - (context.measureText(fingerText).width / 2);
-          context.fillText(fingerText, xPos, yPos);
-        });
-      }
-
-      return;
-    }
-
-    if (!phrase || phrase.events.length === 0) {
-      return;
-    }
-
-    const barCount = Math.max(...phrase.events.map((event) => event.bar));
-    const containerWidth = Math.max(containerRef.current.clientWidth, 960);
-    const horizontalPadding = 52;
-    const rightEdgePadding = 44;
-    const bottomHudHeight = exerciseMode === 'improvisation' && !isTouchLandscape ? 48 : 0;
-    const height = (isTouchLandscape ? 180 : 306) + bottomHudHeight;
-    const staveY = isTouchLandscape ? 62 : 96;
-    const chordLabelY = isTouchLandscape ? 30 : 48;
-
-    const renderer = new Renderer(containerRef.current, Renderer.Backends.SVG);
-    const { ink: notationInk, completedInk: notationCompletedInk } = notationPalette();
-
-    type RenderedSegment = {
-      event: Phrase['events'][number];
-      token: Phrase['tokensById'][string];
-      color: string;
-      bar: number;
-      startBeatInBar: number;
-      durationBeats: number;
-      showChordLabel: boolean;
+    let width = 0;
+    let height = 0;
+    const draw = () => {
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      if (!width || !height) return;
+      // Page in whole measures. In short, wide layouts the smaller vertical
+      // scale leaves room to read ahead, including during a scale exercise.
+      const preferredScale = Math.min(2.1, Math.max(1.15, height / 110));
+      const capacity = Math.max(1, Math.floor((width / preferredScale - 64) / 125));
+      const first = Math.max(0, Math.floor(Math.min(focus, barCount - 1) / capacity) * capacity);
+      const last = Math.min(barCount, first + capacity);
+      const bars = scale
+        ? scaleBars(scale, first, last, currentScaleNoteIndex, completedScaleNoteIndices)
+        : phraseBars(phrase!, first, last, currentEventIndex, completedEventIds);
+      drawBars(canvas, bars, clef, scale?.hand, width, height);
     };
 
-    const renderedSegments: RenderedSegment[] = [];
-
-    phrase.events.forEach((event) => {
-      const token = phrase.tokensById[event.chordTokenId];
-      const eventIndex = phrase.events.findIndex((candidate) => candidate.id === event.id);
-      const isCompleted = completedEventIds.has(event.id);
-      const isCurrent = eventIndex === currentEventIndex;
-      const intervalColor = resolveTokenColor(
-        intervalColorForTonicAndRoot(phrase.tonic, token.pitchClasses[0] ?? null),
-      );
-      const eventColor = isCompleted ? notationCompletedInk : noteInk(intervalColor, isCurrent);
-
-      const startAbsoluteBeat = ((event.bar - 1) * 4) + (event.beat - 1);
-      const barSegments = splitDurationAcrossBars(startAbsoluteBeat, event.durationBeats);
-
-      barSegments.forEach((barSegment, barSegmentIndex) => {
-        let subCursor = barSegment.startBeatInBar;
-        durationsForNotation(barSegment.durationBeats).forEach((segmentDuration, segmentIndex) => {
-          renderedSegments.push({
-            event,
-            token,
-            color: eventColor,
-            bar: barSegment.bar,
-            startBeatInBar: subCursor,
-            durationBeats: segmentDuration,
-            showChordLabel: barSegmentIndex === 0 && segmentIndex === 0,
-          });
-          subCursor = roundBeat(subCursor + segmentDuration);
-        });
-      });
-    });
-
-    const barWidths = Array.from({ length: barCount }, (_, index) => {
-      const bar = index + 1;
-      const barEvents = phrase.events.filter((event) => event.bar === bar);
-      const hitCount = barEvents.length;
-      const accidentalCount = unique(barEvents.flatMap((event) => {
-        const token = phrase.tokensById[event.chordTokenId];
-        return token.spelledVoicing.slice(0, 4);
-      })).reduce((count, spelling) => count + countAccidentals(spelling), 0);
-      const baseWidth = bar === 1 ? 360 : 300;
-      const hitWidth = Math.max(0, hitCount - 1) * 34;
-      const accidentalWidth = accidentalCount * 12;
-      return baseWidth + hitWidth + accidentalWidth;
-    });
-
-    const contentWidth = barWidths.reduce((sum, barWidth) => sum + barWidth, 0);
-    const width = Math.max(containerWidth, contentWidth + horizontalPadding + rightEdgePadding);
-    const contentStartX = Math.max(32, Math.floor((width - contentWidth - rightEdgePadding) / 2));
-
-    renderer.resize(width, height);
-    const context = renderer.getContext();
-    const barStartXs = barWidths.reduce<number[]>((positions, _barWidth, index) => {
-      if (index === 0) {
-        positions.push(contentStartX);
-      } else {
-        positions.push(positions[index - 1] + barWidths[index - 1]);
-      }
-      return positions;
-    }, []);
-
-    const previousNoteByEventId = new Map<string, { staveNote: StaveNote; noteCount: number }>();
-
-    for (let bar = 1; bar <= barCount; bar += 1) {
-      const barWidth = barWidths[bar - 1];
-      const x = barStartXs[bar - 1];
-      const stave = new Stave(x, staveY, barWidth - 12);
-      if (bar === 1) {
-        stave.addClef(clef).addTimeSignature('4/4');
-      }
-      context.setFillStyle(notationInk);
-      context.setStrokeStyle(notationInk);
-      stave.setContext(context).draw();
-
-      const renderedNotes: Array<{
-        event: Phrase['events'][number] | null;
-        token: Phrase['tokensById'][string] | null;
-        staveNote: StaveNote;
-        eventColor: string | null;
-        showChordLabel: boolean;
-      }> = [];
-      const ties: StaveTie[] = [];
-
-      const barSegments = renderedSegments
-        .filter((segment) => segment.bar === bar)
-        .sort((left, right) => left.startBeatInBar - right.startBeatInBar);
-
-      let cursor = 0;
-
-      barSegments.forEach((segment) => {
-        const gap = roundBeat(segment.startBeatInBar - cursor);
-        if (gap > 0.0001) {
-          durationsForNotation(gap).forEach((restDuration) => {
-            const staveNote = new StaveNote({
-              clef,
-              keys: [restKeyForClef(clef)],
-              duration: durationFromBeatsRest(restDuration),
-            });
-            if (dotCountForBeats(restDuration) > 0) {
-              Dot.buildAndAttach([staveNote], { all: true });
-            }
-            renderedNotes.push({
-              event: null,
-              token: null,
-              staveNote,
-              eventColor: null,
-              showChordLabel: false,
-            });
-          });
-        }
-
-        const keys = segment.token.midiVoicing
-          .slice(0, 4)
-          .map((note, index) => ({
-            midi: note,
-            spelling: segment.token.spelledVoicing[index] ?? segment.token.pitchClasses[index] ?? 'C',
-          }))
-          .sort((a, b) => a.midi - b.midi)
-          .map((entry) => spelledMidiToVexKey(entry.spelling, entry.midi));
-
-        const staveNote = new StaveNote({
-          clef,
-          keys: keys.map((entry) => entry.key),
-          duration: durationFromBeats(segment.durationBeats),
-        });
-
-        keys.forEach((entry, index) => {
-          if (entry.accidental) {
-            staveNote.addModifier(new Accidental(entry.accidental), index);
-          }
-        });
-        if (dotCountForBeats(segment.durationBeats) > 0) {
-          Dot.buildAndAttach([staveNote], { all: true });
-        }
-
-        staveNote.setStyle({ fillStyle: segment.color, strokeStyle: notationInk });
-
-        renderedNotes.push({
-          event: segment.event,
-          token: segment.token,
-          staveNote,
-          eventColor: segment.color,
-          showChordLabel: segment.showChordLabel,
-        });
-
-        const previousSegment = previousNoteByEventId.get(segment.event.id);
-        if (previousSegment) {
-          ties.push(new StaveTie({
-            firstNote: previousSegment.staveNote,
-            lastNote: staveNote,
-            firstIndexes: Array.from({ length: previousSegment.noteCount }, (_, noteIndex) => noteIndex),
-            lastIndexes: keys.map((_, noteIndex) => noteIndex),
-          }));
-        }
-        previousNoteByEventId.set(segment.event.id, { staveNote, noteCount: keys.length });
-        cursor = roundBeat(segment.startBeatInBar + segment.durationBeats);
-      });
-
-      const tailRest = roundBeat(4 - cursor);
-      if (tailRest > 0.0001) {
-        durationsForNotation(tailRest).forEach((restDuration) => {
-          const staveNote = new StaveNote({
-            clef,
-            keys: [restKeyForClef(clef)],
-            duration: durationFromBeatsRest(restDuration),
-          });
-          if (dotCountForBeats(restDuration) > 0) {
-            Dot.buildAndAttach([staveNote], { all: true });
-          }
-          renderedNotes.push({
-            event: null,
-            token: null,
-            staveNote,
-            eventColor: null,
-            showChordLabel: false,
-          });
-        });
-      }
-
-      const voice = new Voice({ numBeats: 4, beatValue: 4 });
-      voice.addTickables(renderedNotes.map((entry) => entry.staveNote));
-      new Formatter().joinVoices([voice]).format([voice], Math.max(210, barWidth - (bar === 1 ? 180 : 72)));
-      context.setFillStyle(notationInk);
-      context.setStrokeStyle(notationInk);
-      voice.draw(context, stave);
-
-      ties.forEach((tie) => tie.setContext(context).draw());
-
-      renderedNotes.forEach((entry) => {
-        if (!entry.showChordLabel || !entry.token || !entry.eventColor) {
-          return;
-        }
-        const xPos = entry.staveNote.getAbsoluteX() - 16;
-        context.setFont(`${chordLabelFontSize(exerciseMode)}px ${CANVAS_SERIF_FONT}`);
-        context.setFillStyle(`color-mix(in srgb, ${entry.eventColor} 70%, var(--ink))`);
-        context.fillText(displayMusicText(entry.token.symbol), xPos, chordLabelY);
-      });
-    }
+    draw();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
+      if (width !== canvas.clientWidth || height !== canvas.clientHeight) draw();
+    }) : null;
+    observer?.observe(canvas);
+    // The embedded music font may finish loading after our first measurement.
+    document.fonts?.addEventListener('loadingdone', draw);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener('loadingdone', draw);
+    };
   }, [
     phrase,
     scalePrompt,
@@ -629,51 +246,7 @@ export function NotationStrip({
     clef,
     exerciseMode,
     theme,
-    themeAttributeVersion,
-    isTouchLandscape,
   ]);
-
-  // Scale the finished SVG to fill the strip, capped at MAX_NOTATION_SCALE.
-  // Runs on every render and on strip resizes; uses the SVG viewBox so the
-  // aspect ratio is preserved.
-  useEffect(() => {
-    const canvas = containerRef.current;
-    if (!canvas) {
-      return undefined;
-    }
-
-    const fit = () => {
-      const svg = canvas.querySelector('svg');
-      const viewBox = svg?.getAttribute('viewBox');
-      if (!svg || !viewBox) {
-        return;
-      }
-
-      const [, , naturalWidth, naturalHeight] = viewBox.split(/\s+/).map(Number);
-      const strip = canvas.parentElement;
-      const availableHeight = strip?.clientHeight || naturalHeight;
-      const availableWidth = canvas.clientWidth || naturalWidth;
-      if (availableHeight <= 0 || availableWidth <= 0) {
-        return;
-      }
-
-      const scale = Math.min(MAX_NOTATION_SCALE, availableWidth / naturalWidth, availableHeight / naturalHeight);
-      svg.setAttribute('width', String(Math.round(naturalWidth * scale)));
-      svg.setAttribute('height', String(Math.round(naturalHeight * scale)));
-    };
-
-    fit();
-    if (typeof ResizeObserver === 'undefined') {
-      return undefined;
-    }
-
-    const observer = new ResizeObserver(fit);
-    observer.observe(canvas);
-    if (canvas.parentElement) {
-      observer.observe(canvas.parentElement);
-    }
-    return () => observer.disconnect();
-  });
 
   if (exerciseMode === 'scale' && !scalePrompt) {
     return (
@@ -717,4 +290,184 @@ export function NotationStrip({
   );
 }
 
-const MAX_NOTATION_SCALE = 1.8;
+interface ScoreNote {
+  beats: number;
+  keys?: ReturnType<typeof spelledMidiToVexKey>[];
+  label?: string;
+  color?: string;
+  tieFrom?: boolean;
+  tieTo?: boolean;
+}
+
+function scaleBars(prompt: ScalePrompt, first: number, last: number, current: number, completed: Set<number>): ScoreNote[][] {
+  return Array.from({ length: last - first }, (_, bar) =>
+    Array.from({ length: 4 }, (_, beat) => {
+      const index = (first + bar) * 4 + beat;
+      const note = prompt.noteSequence[index];
+      if (!note) return { beats: 1 };
+      const color = intervalColorForTonicAndRoot(prompt.tonic, midiToPitchClass(note.midi));
+      return {
+        beats: 1,
+        keys: [spelledMidiToVexKey(note.spelling, note.midi)],
+        color: completed.has(index) ? 'var(--ink-3)' : noteInk(color, index === current),
+        label: note.finger > 0 ? String(note.finger) : undefined,
+      };
+    }),
+  );
+}
+
+function phraseBars(phrase: Phrase, first: number, last: number, current: number, completed: Set<string>): ScoreNote[][] {
+  const bars = Array.from({ length: last - first }, () => [] as ScoreNote[]);
+  function fillRests(bar: ScoreNote[], toBeat: number) {
+    const gap = roundBeat(toBeat - bar.reduce((total, note) => total + note.beats, 0));
+    if (gap > 0) bar.push(...durationsForNotation(gap).map(beats => ({ beats })));
+  }
+
+  phrase.events.forEach((event, index) => {
+    const start = (event.bar - 1) * 4 + event.beat - 1;
+    if (start >= last * 4 || start + event.durationBeats <= first * 4) return;
+    const token = phrase.tokensById[event.chordTokenId];
+    const color = intervalColorForTonicAndRoot(phrase.tonic, token.pitchClasses[0] ?? null);
+    const keys = token.midiVoicing
+      .map((midi, i) => ({ midi, spelling: token.spelledVoicing[i] ?? token.pitchClasses[i] ?? 'C' }))
+      .sort((a, b) => a.midi - b.midi)
+      .map(({ midi, spelling }) => spelledMidiToVexKey(spelling, midi));
+
+    splitDurationAcrossBars(start, event.durationBeats).forEach((segment, part) => {
+      const bar = bars[segment.bar - 1 - first];
+      if (!bar) return;
+      fillRests(bar, segment.startBeatInBar);
+      const durations = durationsForNotation(segment.durationBeats);
+      durations.forEach((beats, i) => {
+        const tieFrom = part > 0 || i > 0;
+        bar.push({
+          beats, keys, tieFrom,
+          tieTo: i < durations.length - 1 || start + event.durationBeats > segment.bar * 4,
+          color: completed.has(event.id) ? 'var(--ink-3)' : noteInk(color, index === current),
+          label: !tieFrom || (segment.bar === first + 1 && !bar.length) ? displayMusicText(token.symbol) : undefined,
+        });
+      });
+    });
+  });
+  bars.forEach(bar => fillRests(bar, 4));
+  return bars;
+}
+
+function drawBars(
+  canvas: HTMLDivElement, bars: ScoreNote[][], clef: NotationStripProps['clef'],
+  hand: ScalePrompt['hand'] | undefined, width: number, height: number,
+) {
+  canvas.replaceChildren();
+  const context = new Renderer(canvas, Renderer.Backends.SVG).getContext();
+  const ink = 'var(--ink)';
+  const labelFont = hand ? FINGER_FONT : CHORD_FONT;
+  context.setFont(labelFont);
+  // VexFlow puts the staff at y=40..80. Include the clef's overhang, then
+  // grow the bounds only where actual stems, ledger notes or signs need it.
+  let top = clef === 'treble' ? 24 : 38;
+  let bottom = clef === 'treble' ? 97 : 82;
+  const measures = bars.map((bar, index) => {
+    const stave = new Stave(0, 0, width, { leftBar: index === 0 }).setContext(context);
+    if (index === 0) stave.addClef(clef).addTimeSignature('4/4');
+    stave.setDefaultLedgerLineStyle({ strokeStyle: 'color-mix(in srgb, var(--ink) 75%, transparent)', lineWidth: 1.15 });
+    const signs = new Map<string, string | null>();
+    const notes = bar.map(({ keys, beats, color, label, tieFrom, tieTo }) => {
+      const note = new StaveNote({
+        clef, autoStem: true,
+        keys: keys?.map(key => key.key) ?? [restKeyForClef(clef)],
+        duration: keys ? durationFromBeats(beats) : durationFromBeatsRest(beats),
+      });
+      if (keys) {
+        // Keep a sliver of space between stacked thirds. Let VexFlow use
+        // the same head metrics for stem attachment and displaced seconds.
+        note.noteHeads.forEach(head => head.setFontSize(28));
+        note.calcNoteDisplacements();
+        note.setStyle({ fillStyle: color, strokeStyle: ink });
+        note.setStemStyle({ strokeStyle: ink });
+        note.setStave(stave);
+        const ys = note.getYs();
+        keys.forEach(({ key, accidental }, i) => {
+          const changed = (signs.get(key) ?? null) !== accidental;
+          if (changed) note.addModifier(new Accidental(accidental ?? 'n'), i);
+          signs.set(key, accidental);
+          const clearance = changed ? 16 : tieFrom || tieTo ? 14 : 6;
+          top = Math.min(top, ys[i] - clearance);
+          bottom = Math.max(bottom, ys[i] + clearance);
+        });
+        if (note.hasStem()) {
+          const tip = note.getStemExtents().topY;
+          top = Math.min(top, tip - 2);
+          bottom = Math.max(bottom, tip + 2);
+        }
+      }
+      if (dotCountForBeats(beats)) Dot.buildAndAttach([note], { all: true });
+      return { note, label, color, tieFrom, tieTo, weight: Math.sqrt(beats), labelWidth: label ? context.measureText(label).width : 0 };
+    });
+
+    const voice = new Voice({ numBeats: 4, beatValue: 4 }).addTickables(notes.map(entry => entry.note));
+    // Start at VexFlow's collision-free minimum, including accidentals,
+    // displaced heads, dots and flags. Share extra space across the attacks.
+    const formatter = new Formatter().joinVoices([voice]).format([voice], 0, { stave });
+    const musicWidth = stave.getNoteStartX() + Stave.defaultPadding + formatter.getMinTotalWidth() + (notes.length - 1) * NOTE_GAP;
+    const minWidth = Math.max(musicWidth, ...notes.map(entry => entry.labelWidth + 6));
+    return { stave, voice, notes, minWidth, musicWidth };
+  });
+
+  const labelY = hand === 'lh' ? bottom + 16 : top - 6;
+  if (hand === 'lh') bottom += 20;
+  else top -= hand ? 19 : 23;
+  const naturalHeight = bottom - top + 8;
+  const minWidth = measures.reduce((sum, bar) => sum + bar.minWidth, 0);
+  const naturalWidth = Math.max(minWidth + 6, width / Math.min(2.5, height / naturalHeight));
+  const spare = (naturalWidth - 6 - minWidth) / measures.length;
+  const svg = canvas.querySelector('svg')!;
+  svg.setAttribute('viewBox', [0, top - 4, naturalWidth, naturalHeight].join(' '));
+  svg.setAttribute('width', '100%');
+  svg.setAttribute('height', '100%');
+
+  let x = 3;
+  let previous: StaveNote | undefined;
+  for (const { stave, voice, notes, minWidth, musicWidth } of measures) {
+    const barWidth = minWidth + spare;
+    stave.setX(x).setWidth(barWidth);
+    context.setFillStyle(ink).setStrokeStyle(ink);
+    stave.draw();
+    // Give longer values proportionally more breathing room, while retaining
+    // a minimum gap for short rests, ledger lines and syncopated attacks.
+    const unit = (barWidth - musicWidth) / notes.reduce((sum, entry) => sum + entry.weight, 0);
+    let offset = Math.min(notes[0].weight, notes[notes.length - 1].weight) * unit / 2;
+    notes.forEach(({ note, weight }) => {
+      const tick = note.checkTickContext();
+      tick.setX(tick.getX() + offset);
+      offset += NOTE_GAP + weight * unit;
+    });
+    voice.draw(context, stave);
+    let labelEnd = x;
+    for (const { note, color, label, labelWidth, tieFrom, tieTo } of notes) {
+      if (tieFrom || tieTo) {
+        const indexes = note.getKeys().map((_, i) => i);
+        if (tieFrom) {
+          context.setFillStyle(ink);
+          new StaveTie({ firstNote: previous, lastNote: note, firstIndexes: indexes, lastIndexes: indexes })
+            .setContext(context).draw();
+        }
+        previous = tieTo ? note : undefined;
+      }
+      if (!label) continue;
+      const center = (note.getNoteHeadBeginX() + note.getNoteHeadEndX()) / 2;
+      const left = Math.max(x, Math.min(center - labelWidth / 2, x + barWidth - labelWidth - 3));
+      if (left < labelEnd) continue;
+      context.setFont(labelFont);
+      context.setFillStyle(hand ? ink : `color-mix(in srgb, ${color} 70%, var(--ink))`);
+      context.fillText(label, left, labelY);
+      labelEnd = left + labelWidth + 6;
+    }
+    x += barWidth;
+  }
+  if (previous) {
+    context.setFillStyle(ink);
+    const indexes = previous.getKeys().map((_, i) => i);
+    new StaveTie({ firstNote: previous, firstIndexes: indexes, lastIndexes: indexes })
+      .setContext(context).draw();
+  }
+}

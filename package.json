@@ -1,5 +1,5 @@
 {
-  "name": "modal-muscle-memory-trainer",
+  "name": "pianogami",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -8,16 +8,18 @@
     "build": "tsc -b && vite build",
     "build:root": "tsc -b && vite build",
     "build:ios": "tsc -b && node scripts/build-ios.mjs",
-    "build:mmm": "tsc -b && vite build --base=/mmm/",
+    "build:pianogami": "tsc -b && vite build --base=/pianogami/",
     "build:deploy:root": "npm run build:root && cp deploy/hostineer/static-root.htaccess dist/.htaccess",
-    "build:deploy:mmm": "npm run build:mmm && cp deploy/hostineer/static-subpath.htaccess dist/.htaccess",
+    "build:deploy:pianogami": "npm run build:pianogami && cp deploy/hostineer/static-subpath.htaccess dist/.htaccess",
     "start:passenger": "node app.cjs",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "build:sounds": "node scripts/build-sounds.mjs"
+    "build:sounds": "node scripts/build-sounds.mjs",
+    "build:licenses": "node scripts/build-licenses.mjs",
+    "build:cloudflare": "npm run build:root && node scripts/check-web-build.mjs / && cp deploy/cloudflare/_headers dist/_headers"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

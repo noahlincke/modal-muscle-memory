@@ -152,4 +152,30 @@ describe('MicAccessController', () => {
     expect(stream.tracks[0].stopped).toBe(true);
     expect(close).toHaveBeenCalledOnce();
   });
+
+  // WebKit rejects capture while the page's audio session is playback-only.
+  it('leaves the playback audio session for capture and always restores it', async () => {
+    const audioSession = { type: 'playback' };
+    let outcome: () => Promise<unknown> = async () => new FakeMediaStream();
+    const getUserMedia = vi.fn(() => (audioSession.type === 'play-and-record'
+      ? outcome()
+      : Promise.reject(new DOMException('AudioSession category is not compatible with audio capture.', 'InvalidStateError'))));
+    vi.stubGlobal('navigator', { audioSession, mediaDevices: { getUserMedia } });
+    const controller = new MicAccessController({ onObservation: vi.fn() });
+
+    expect(await controller.start()).toMatchObject({ listening: true, error: null });
+    expect(audioSession.type).toBe('play-and-record');
+    controller.stop();
+    expect(audioSession.type).toBe('playback');
+
+    outcome = () => Promise.reject(new DOMException('Blocked', 'NotAllowedError'));
+    expect(await controller.start()).toMatchObject({ permission: 'denied' });
+    expect(audioSession.type).toBe('playback');
+
+    outcome = () => new Promise(() => {});
+    void controller.start();
+    expect(audioSession.type).toBe('play-and-record');
+    controller.stop();
+    expect(audioSession.type).toBe('playback');
+  });
 });

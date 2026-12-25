@@ -1,3 +1,4 @@
+import { setMicrophoneAudioSession } from './audioSession';
 import { detectPitchObservation, type PitchObservation } from './pitchDetection';
 
 export type MicPermissionState = 'prompt' | 'granted' | 'denied' | 'unsupported';
@@ -78,6 +79,8 @@ export class MicAccessController {
 
   private generation = 0;
 
+  private usesAudioSession = false;
+
   private state: MicConnectionState = createMicFallbackState();
 
   private readonly onObservation: MicAccessControllerOptions['onObservation'];
@@ -102,6 +105,8 @@ export class MicAccessController {
     // A previous start may still be waiting for its AudioContext to resume.
     if (this.stream) this.stop();
     const generation = ++this.generation;
+    this.usesAudioSession = true;
+    setMicrophoneAudioSession(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -191,6 +196,12 @@ export class MicAccessController {
     if (this.audioContext) {
       void this.audioContext.close();
       this.audioContext = null;
+    }
+
+    // Also covers a permission request that never produced a stream.
+    if (this.usesAudioSession) {
+      this.usesAudioSession = false;
+      setMicrophoneAudioSession(false);
     }
   }
 

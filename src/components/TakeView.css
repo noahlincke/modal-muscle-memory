@@ -1,0 +1,249 @@
+.take-view {
+  --take-ink: var(--pg-ink, var(--ink));
+  --take-soft: var(--pg-soft, var(--ink-2));
+  --take-paper: var(--pg-paper, var(--surface));
+  --take-line: var(--pg-line, var(--line));
+  --take-accent: var(--pg-strong, var(--signal));
+  --take-wash: color-mix(in srgb, var(--pg-light, var(--signal)) 16%, var(--take-paper));
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 340px;
+  min-height: 0;
+  min-width: 0;
+  color: var(--take-ink);
+  font: 500 13px/1.2 var(--pg-sans, var(--font-ui, system-ui));
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+
+.take-view .take-tools,
+.take-view .take-mode,
+.take-view .take-pages {
+  display: flex;
+  align-items: center;
+}
+
+.take-view .take-tools {
+  flex: none;
+  gap: 4px;
+  justify-content: space-between;
+}
+
+.take-view .take-mode {
+  border-radius: 12px;
+  padding: 3px;
+  background: var(--take-wash);
+  border: 1px solid var(--take-line);
+}
+
+.take-view .take-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--take-soft);
+  font: inherit;
+  font-weight: 600;
+  min-height: 38px;
+  min-width: 44px;
+  padding: 0 14px;
+  background: transparent;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.take-view .take-tools button[aria-pressed='true'] {
+  color: var(--take-ink);
+  background: var(--take-paper);
+  box-shadow: 0 1px 4px #152b3226;
+}
+
+.take-view .take-tools button[aria-pressed='true'] svg {
+  color: var(--take-accent);
+}
+
+.take-view .take-pages button {
+  padding: 0;
+  min-height: 44px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.take-view .take-pages button:disabled {
+  opacity: 0.3;
+}
+
+.take-view .take-position {
+  color: var(--take-soft);
+  padding-right: 6px;
+}
+
+.take-view .take-chart {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  margin-top: 4px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.take-view .take-chart svg {
+  display: block;
+  flex: none;
+  fill: currentColor;
+}
+
+.take-view .take-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+
+.take-view .take-scroll[data-live='true'] {
+  overflow-x: hidden;
+}
+
+.take-view .take-scroll[data-shifted='true'] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 14px);
+  mask-image: linear-gradient(to right, transparent, black 14px);
+}
+
+.take-view .take-strip {
+  position: relative;
+}
+
+.take-view .take-strip > svg {
+  position: absolute;
+  top: 0;
+}
+
+.take-view .take-lines {
+  stroke: color-mix(in srgb, var(--take-soft) 78%, var(--take-paper));
+  stroke-width: 0.9;
+}
+
+.take-view .take-engraving {
+  font: 40px Bravura;
+  text-rendering: geometricPrecision;
+}
+
+.take-view .take-head {
+  font-size: 37px;
+}
+
+.take-view .take-rest {
+  color: var(--take-soft);
+  fill: currentColor;
+}
+
+.take-view .take-chord {
+  font: 600 17px var(--pg-serif, var(--font-serif, Georgia));
+  letter-spacing: -0.025em;
+  fill: var(--take-accent);
+}
+
+.take-view .take-held,
+.take-view .take-event,
+.take-view .take-playing {
+  color: var(--take-accent);
+  fill: currentColor;
+}
+
+.take-view .take-playing {
+  stroke: var(--take-ink);
+  stroke-width: 1;
+}
+
+.take-view .take-ruler,
+.take-view .take-octave {
+  fill: var(--take-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.take-view .take-ruler path,
+.take-view .take-octave-line {
+  stroke: var(--take-line);
+}
+
+.take-view .take-ruler .take-bar {
+  stroke: var(--take-soft);
+}
+
+.take-view .take-black-key {
+  fill: var(--take-soft);
+}
+
+.take-view .take-white-key {
+  fill: var(--take-paper);
+  stroke: var(--take-line);
+  stroke-width: 0.6;
+}
+
+.take-view .take-black-row {
+  fill: var(--take-soft);
+  opacity: 0.07;
+}
+
+.take-view .take-cursor {
+  position: absolute;
+  top: 5px;
+  bottom: 4px;
+  width: 2px;
+  background: var(--take-accent);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.take-view .take-cursor::before {
+  content: '';
+  display: block;
+  width: 8px;
+  height: 8px;
+  transform: translate(-3px, 0) rotate(45deg);
+  background: inherit;
+}
+
+@media (max-width: 600px) {
+  .take-view {
+    height: 300px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+  .take-view {
+    height: clamp(174px, 54dvh, 270px);
+  }
+}
+
+@media (pointer: coarse) {
+  .take-view .take-tools button {
+    min-height: 44px;
+  }
+}
+
+[data-theme='dark'] .take-view {
+  --take-accent: var(--pg-light, var(--signal));
+}
+
+@container (width < 340px) {
+  .take-view .take-mode button {
+    padding-inline: 8px;
+  }
+}
+
+@container (width < 280px) {
+  .take-view .take-mode button svg {
+    display: none;
+  }
+}

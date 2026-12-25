@@ -1,8 +1,14 @@
-# Modal Muscle Memory Trainer (MVP)
+# Pianogami
 
-Local-first React + TypeScript web app for adaptive, phrase-based keyboard practice.
+Practice piano chords and scales, explore harmony and record improvisations. Open [Pianogami](https://pianogami.com/) or [practice on noah.lincke.org](https://noah.lincke.org/pianogami/). Guest progress and takes stay in the browser on the site where you played. Use the same browser on noah.lincke.org to keep your existing local saves.
 
-## MVP Features
+## Mac app
+
+Run `DEVELOPMENT_TEAM=YOUR_TEAM_ID scripts/build-mac.sh` on a Mac with Xcode, XcodeGen, an Apple Development signing identity and the npm dependencies installed. Open `.artifacts/mac-build/Build/Products/Release-maccatalyst/Pianogami.app` or copy it to `~/Applications`.
+
+The sandboxed Mac Catalyst app uses the [iPhone and iPad host](ipad/README.md) with CoreMIDI and the offline web bundle. Practice data stays in the app. WebKit requires the outgoing network entitlement to start its network process, even for bundled content. The offline page policy limits connections to local resources. Select Mic to request microphone access. The Mac uses the Crane app icon and leaves battery reporting to macOS.
+
+## Practice features
 
 - Web MIDI input (note on/off + sustain parsing)
 - Phrase generation for three lanes:
@@ -93,13 +99,16 @@ Edits save locally first. Web Locks coordinate local updates across tabs when av
 
 ### Email sign-in
 
-Set the **Confirm signup** and **Magic Link** email bodies in Supabase Auth to [confirmation.html](supabase/templates/confirmation.html) and [magic_link.html](supabase/templates/magic_link.html). Allow the exact redirect `https://noah.lincke.org/mmm/`. Each email includes a single-use code for the app and a browser link. Use one of the two. For delivery beyond authorized team addresses, [configure custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) with a verified sender and test both flows. The free project can pause during inactivity. Check its status before diagnosing sign-in errors.
+Set the **Confirm signup** and **Magic Link** email bodies in Supabase Auth to [confirmation.html](supabase/templates/confirmation.html) and [magic_link.html](supabase/templates/magic_link.html). Allow the exact redirects `https://noah.lincke.org/pianogami/` and `https://pianogami.com/`. Set the Site URL to an active HTTPS app address. Each email includes a single-use code for the app and a browser link. Use one of the two. For delivery beyond authorized team addresses, [configure custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) with a verified sender and test both flows. The free project can pause during inactivity. Check its status before diagnosing sign-in errors.
 
 ## Deployment
 
-- `npm run build:mmm` builds the app for hosting at subpath `/mmm/`.
-- `npm run build:deploy:mmm` runs the `/mmm/` build and writes SPA rewrite rules to `dist/.htaccess`.
-- `scripts/deploy-mmm.sh` builds for `/mmm/` and rsyncs `dist/` to noah.lincke.org (`--no-build` to skip the build). Deployment requires a sync-enabled bundle, backs up the current release in `~/mmm-backups` on the host, retains old asset hashes for open tabs and publishes the HTML last.
+Build both sites from the same commit and production environment. Each build replaces `dist/`.
+
+- `npm run build:cloudflare` builds for `https://pianogami.com/`. Upload the contents of `dist/`, including `_headers`, as static assets to the `pianogami` Worker in Cloudflare. Use the root domain as its production custom domain.
+- `npm run build:pianogami` builds the app for hosting at subpath `/pianogami/`.
+- `npm run build:deploy:pianogami` runs the `/pianogami/` build and writes SPA rewrite rules to `dist/.htaccess`.
+- `scripts/deploy-pianogami.sh` builds for `/pianogami/` and rsyncs `dist/` to noah.lincke.org (`--no-build` to skip the build). Deployment requires a sync-enabled bundle, backs up the current release in `~/pianogami-backups` on the host, retains old asset hashes for open tabs and publishes the HTML last.
 - `npm run start:passenger` starts the included `app.cjs` server for Passenger-based Node hosting.
 
 ## Module Layout

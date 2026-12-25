@@ -1,0 +1,10 @@
+include: [project.yml]
+name: Pianogami
+targets:
+  Practice:
+    settings:
+      SUPPORTS_MACCATALYST: YES
+      PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*]: com.pianogami.mac
+      PRODUCT_NAME[sdk=macosx*]: Pianogami
+      CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: Mac.entitlements
+      ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES[sdk=macosx*]: ''

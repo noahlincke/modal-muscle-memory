@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createInstrument,
   DEFAULT_INSTRUMENT,
@@ -16,13 +16,12 @@ interface VoiceCall {
 
 interface SamplerRecord {
   connectedTo: unknown;
-  urls: Record<string, string>;
+  notes: number[];
   release: number;
   attacks: VoiceCall[];
   releases: VoiceCall[];
   releaseAllCalls: number;
   disposed: boolean;
-  finishLoad(): void;
 }
 
 const toneState = vi.hoisted(() => {
@@ -38,7 +37,11 @@ const toneState = vi.hoisted(() => {
     volumes: [] as Array<{ value: number }>,
     outNodes: [] as Array<{ volume: { value: number } }>,
     outConnections: [] as unknown[],
-    startCalls: 0,
+    audio: {
+      state: 'running',
+      resume: vi.fn(async () => {}),
+      decodeAudioData: vi.fn(async () => ({})),
+    },
     reset() {
       state.synth.attacks = [];
       state.synth.releases = [];
@@ -49,7 +52,9 @@ const toneState = vi.hoisted(() => {
       state.volumes = [];
       state.outNodes = [];
       state.outConnections = [];
-      state.startCalls = 0;
+      state.audio.state = 'running';
+      state.audio.resume.mockClear();
+      state.audio.decodeAudioData.mockClear();
     },
   };
   return state;
@@ -111,7 +116,7 @@ vi.mock('tone', () => {
       return this;
     }
 
-    urls: Record<string, string>;
+    notes: number[] = [];
 
     release: number;
 
@@ -123,18 +128,13 @@ vi.mock('tone', () => {
 
     disposed = false;
 
-    private finish: () => void;
-
-    constructor(options: { urls?: Record<string, string>; release?: number; onload?: () => void }) {
-      this.urls = options.urls ?? {};
+    constructor(options: { release?: number }) {
       this.release = options.release ?? 0;
-      this.finish = () => options.onload?.();
-      // Samples never resolve on their own; tests decide when loading is done.
       toneState.samplers.push(this);
     }
 
-    finishLoad() {
-      this.finish();
+    add(midi: number) {
+      this.notes.push(midi);
     }
 
     triggerAttack(note: string, time?: number, velocity?: number) {
@@ -155,10 +155,7 @@ vi.mock('tone', () => {
   }
 
   return {
-    start: () => {
-      toneState.startCalls += 1;
-      return Promise.resolve();
-    },
+    getContext: () => ({ rawContext: toneState.audio }),
     Synth: class {},
     Volume: FakeVolume,
     PolySynth: FakePolySynth,
@@ -167,13 +164,7 @@ vi.mock('tone', () => {
 });
 
 async function createLoaded(id: InstrumentId): Promise<InstrumentPlayer> {
-  const player = createInstrument(id, { baseUrl: '/mmm/' });
-  if (id !== 'synth') {
-    await vi.waitFor(() => {
-      expect(toneState.samplers.length).toBeGreaterThan(0);
-    });
-    toneState.samplers.at(-1)?.finishLoad();
-  }
+  const player = createInstrument(id, { baseUrl: '/pianogami/' });
   await player.loaded;
   return player;
 }
@@ -212,7 +203,7 @@ describe('sampleNotes', () => {
     }
   });
 
-  it('has no samples for the synth fallback', () => {
+  it('has no samples for the built-in synth', () => {
     expect(sampleNotes('synth')).toEqual([]);
   });
 
@@ -245,9 +236,14 @@ describe('sampleNotes', () => {
 });
 
 describe('createInstrument', () => {
+  const response = { ok: true, arrayBuffer: async () => new ArrayBuffer(1) };
+  const fetchAudio = vi.fn<(url: string) => Promise<typeof response>>(async () => response);
   beforeEach(() => {
     toneState.reset();
+    fetchAudio.mockReset();
+    vi.stubGlobal('fetch', fetchAudio);
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it('plays and releases notes on the synth voice', async () => {
     const player = await createLoaded('synth');
@@ -306,25 +302,87 @@ describe('createInstrument', () => {
     expect(toneState.synth.releases).toEqual([]);
   });
 
-  it('falls back to the synth voice while samples are still loading', async () => {
-    const player = createInstrument('grand', { baseUrl: '/mmm/' });
-
-    player.noteOn(60);
-    await vi.waitFor(() => {
-      expect(toneState.synth.attacks).toEqual([{ note: 'C4', velocity: 0.7, time: undefined }]);
-    });
-
-    // The grand sampler points at the self-hosted assets and uses a piano release.
-    expect(toneState.samplers).toHaveLength(1);
-    expect(toneState.samplers[0].urls['C4']).toBe('/mmm/sounds/grand/60.mp3');
-    expect(toneState.samplers[0].release).toBe(1.2);
-
-    toneState.samplers[0].finishLoad();
+  it('plays a held first touch with the real sample before the full bank finishes', async () => {
+    let finish!: (value: typeof response) => void;
+    const slow = new Promise<typeof response>((resolve) => { finish = resolve; });
+    fetchAudio.mockImplementation((url) => url.endsWith('/60.mp3') ? Promise.resolve(response) : slow);
+    const player = createInstrument('grand', { baseUrl: '/cold/' });
+    player.noteOn(60, 0.5);
+    player.noteOn(54);
+    player.noteOff(54);
+    player.noteOn(63);
+    player.setSustain(true);
+    player.noteOff(63);
+    await vi.waitFor(() => expect(toneState.samplers[0]?.attacks).toHaveLength(1));
+    expect(fetchAudio).toHaveBeenCalledWith('/cold/sounds/grand/60.mp3');
+    const sampler = toneState.samplers[0];
+    expect(sampler.release).toBe(1.2);
+    expect(sampler.notes).toEqual([60]);
+    expect(sampler.attacks).toEqual([{ note: 'C4', velocity: 0.5, time: undefined }]);
+    expect(toneState.synth.connectedTo).toBeNull();
+    finish(response);
     await player.loaded;
+    expect(sampler.attacks.map(a => a.note)).toEqual(['C4', 'D#4']);
+    player.setSustain(false);
+    expect(sampler.releases.at(-1)?.note).toBe('D#4');
+    expect(toneState.synth.attacks).toEqual([]);
+  });
 
-    player.noteOn(62);
-    expect(toneState.samplers[0].attacks).toEqual([{ note: 'D4', velocity: 0.7, time: undefined }]);
-    expect(toneState.synth.attacks).toHaveLength(1);
+  it('cancels pending notes on stop and ignores late samples after disposal', async () => {
+    let finish!: (value: typeof response) => void;
+    const slow = new Promise<typeof response>((resolve) => { finish = resolve; });
+    fetchAudio.mockReturnValue(slow);
+    const stopped = createInstrument('upright', { baseUrl: '/stop/' });
+    const disposed = createInstrument('upright', { baseUrl: '/stop/' });
+    stopped.noteOn(60);
+    disposed.noteOn(60);
+    await vi.waitFor(() => expect(toneState.samplers).toHaveLength(2));
+    stopped.releaseAll();
+    disposed.dispose();
+    finish(response);
+    await Promise.all([stopped.loaded, disposed.loaded]);
+    expect(toneState.samplers[0].attacks).toEqual([]);
+    expect(toneState.samplers[1].notes).toEqual([]);
+    expect(toneState.samplers[1].disposed).toBe(true);
+    expect(fetchAudio).toHaveBeenCalledTimes(sampleNotes('upright').length);
+  });
+
+  it('reuses decoded samples across player changes and retries a failed note', async () => {
+    fetchAudio.mockRejectedValueOnce(new Error('missing'));
+    const first = createInstrument('grand', { baseUrl: '/retry/' });
+    first.noteOn(60);
+    await first.loaded;
+    expect(toneState.samplers[0].notes).not.toContain(60);
+    expect(toneState.samplers[0].attacks[0].note).toBe('C4');
+    first.noteOn(60);
+    await vi.waitFor(() => expect(toneState.samplers[0].notes).toContain(60));
+    first.dispose();
+    const again = createInstrument('grand', { baseUrl: '/retry/' });
+    await again.loaded;
+    expect(toneState.samplers[1].notes).toHaveLength(sampleNotes('grand').length);
+    expect(toneState.audio.decodeAudioData).toHaveBeenCalledTimes(sampleNotes('grand').length);
+    expect(fetchAudio).toHaveBeenCalledTimes(sampleNotes('grand').length + 1);
+  });
+
+  it('never synthesizes a sampled note after a total load error and retries on the next key', async () => {
+    fetchAudio.mockRejectedValue(new Error('offline'));
+    const player = createInstrument('epiano', { baseUrl: '/offline/' });
+    await player.loaded;
+    player.noteOn(61);
+    player.noteOff(61);
+    expect(toneState.synth.connectedTo).toBeNull();
+    expect(toneState.samplers[0].attacks).toEqual([]);
+    fetchAudio.mockResolvedValue(response);
+    player.noteOn(67);
+    await vi.waitFor(() => expect(toneState.samplers[0].attacks[0]?.note).toBe('G4'));
+  });
+
+  it('wakes interrupted audio on a MIDI attack without a touch gesture', async () => {
+    const player = await createLoaded('upright');
+    toneState.audio.state = 'interrupted';
+    player.noteOn(60);
+    expect(toneState.audio.resume).toHaveBeenCalledOnce();
+    expect(toneState.samplers[0].attacks[0].note).toBe('C4');
   });
 
   it('uses a shorter release for the e-piano sampler', async () => {
@@ -333,7 +391,7 @@ describe('createInstrument', () => {
   });
 
   it('routes setVolume through the shared output node', async () => {
-    const player = createInstrument('synth', { baseUrl: '/mmm/' });
+    const player = createInstrument('synth', { baseUrl: '/pianogami/' });
     player.setVolume(-12);
     await player.loaded;
     expect(toneState.volumes[0].value).toBe(-12);
@@ -345,14 +403,11 @@ describe('createInstrument', () => {
   it('connects to the provided destination when given', async () => {
     const destination = { fakeDestination: true };
     const player = createInstrument('upright', {
-      baseUrl: '/mmm/',
+      baseUrl: '/pianogami/',
       destination: destination as never,
     });
-    await vi.waitFor(() => expect(toneState.samplers).toHaveLength(1));
-    toneState.samplers[0].finishLoad();
     await player.loaded;
-    // Voices share the player's output node, which connects to the destination.
-    expect(toneState.synth.connectedTo).toBe(toneState.outNodes[0]);
+    expect(toneState.synth.connectedTo).toBeNull();
     expect(toneState.samplers[0].connectedTo).toBe(toneState.outNodes[0]);
     expect(toneState.outConnections.at(-1)).toBe(destination);
   });
@@ -363,6 +418,9 @@ describe('createInstrument', () => {
     await vi.waitFor(() => {
       expect(toneState.samplers[0]?.disposed).toBe(true);
     });
+    expect(toneState.synth.disposed).toBe(false);
+    const synth = await createLoaded('synth');
+    synth.dispose();
     expect(toneState.synth.disposed).toBe(true);
   });
 });

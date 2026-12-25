@@ -1,0 +1,112 @@
+.skin-picker {
+  --skin-accent: var(--pg-strong, var(--signal));
+  --skin-paper: var(--pg-paper, var(--surface));
+  display: grid;
+  grid-column: 1 / -1;
+  justify-self: center;
+  gap: 9px;
+  width: min(100%, 290px);
+  min-width: 0;
+  margin-inline: auto;
+  color: var(--pg-soft, var(--ink-2));
+  font: 500 12px/1.35 var(--pg-sans, var(--font-ui));
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.skin-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.skin-options button {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 6px 0 2px;
+  font: inherit;
+  color: inherit;
+}
+
+.skin-options button > span {
+  position: relative;
+  width: min(78%, 50px);
+  border-radius: 23%;
+  box-shadow: 0 2px 5px #17242929;
+}
+
+.skin-picker img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 23%;
+}
+
+.skin-options svg {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  width: 19px;
+  height: 19px;
+  padding: 3px;
+  background: var(--skin-paper);
+  color: var(--pg-ink, var(--ink));
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #17242930;
+}
+
+.skin-options [aria-pressed='true'] {
+  color: var(--pg-ink, var(--ink));
+  font-weight: 700;
+}
+
+.skin-options [aria-pressed='true'] > span {
+  outline: 2px solid var(--skin-accent);
+  outline-offset: 3px;
+}
+
+.skin-goal {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 6px;
+}
+
+.skin-goal img {
+  width: min(40%, 100px);
+}
+
+.skin-goal > div {
+  flex: 1;
+}
+
+.skin-goal progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin-top: 6px;
+  appearance: none;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  accent-color: var(--skin-accent);
+  background: var(--pg-line, var(--line));
+}
+
+.skin-goal progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.skin-goal progress::-webkit-progress-value {
+  background: var(--skin-accent);
+}
+
+.skin-picker .skin-apply {
+  color: var(--pg-ink, var(--ink));
+  font-weight: 600;
+  background: var(--pg-tint, var(--surface-2));
+  border-radius: 8px;
+  min-height: 44px;
+  padding-inline: 8px;
+}

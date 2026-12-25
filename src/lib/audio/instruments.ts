@@ -1,5 +1,7 @@
 import { Midi } from 'tonal';
-import type { InputNode } from 'tone';
+import type { InputNode, Unit } from 'tone';
+import { readAudio } from './audioBuffers';
+import { resumePlayback } from './audioSession';
 import { loadTone } from './toneLoader';
 
 export type InstrumentId = 'upright' | 'grand' | 'epiano' | 'synth';
@@ -83,19 +85,14 @@ export interface InstrumentPlayer {
   dispose(): void;
 }
 
-/** Fallback voice used until samples are loaded, so the first touch is never silent. */
-const FALLBACK_SYNTH_OPTIONS = {
+const SYNTH_OPTIONS = {
   oscillator: { type: 'triangle' },
   envelope: { attack: 0.01, decay: 0.4, sustain: 0.12, release: 0.9 },
 } as const;
 
 const DEFAULT_VELOCITY = 0.7;
 
-type Voice = {
-  triggerAttack(notes: string, time?: number, velocity?: number): void;
-  triggerRelease(notes: string, time?: number): void;
-  releaseAll(time?: number): void;
-};
+type Voice = import('tone').PolySynth<import('tone').Synth> | import('tone').Sampler;
 
 function noteName(midi: number): string {
   return Midi.midiToNoteName(midi, { sharps: true }) ?? 'C4';
@@ -103,198 +100,138 @@ function noteName(midi: number): string {
 
 class ToneInstrument implements InstrumentPlayer {
   readonly id: InstrumentId;
-
   readonly loaded: Promise<void>;
-
   private readonly baseUrl: string;
-
-  private readonly destination: InputNode | undefined;
-
-  private initPromise: Promise<void> | null = null;
-
-  private out: import('tone').Volume | null = null;
-
-  private synth: (import('tone').PolySynth<import('tone').Synth> & Voice) | null = null;
-
-  private sampler: (import('tone').Sampler & Voice) | null = null;
-
-  private samplerReady = false;
-
-  /** Commands queued until the fallback voice exists. */
-  private queue: Array<() => void> = [];
-
+  private out?: import('tone').Volume;
+  private audio?: AudioContext;
+  private voice?: Voice;
+  private sampler?: import('tone').Sampler;
   private volumeDb = 0;
-
+  private disposed = false;
   private sustainOn = false;
-
-  /** midi -> velocity for currently held keys. */
-  private held = new Map<number, number>();
-
-  /** Notes released while the sustain pedal was down, still sounding. */
   private sustained = new Set<number>();
-
-  /** Which voice is currently sounding each note. */
-  private activeVoice = new Map<number, Voice>();
+  private ready = new Set<number>();
+  private loading = new Set<number>();
+  private pending = new Map<number, { velocity: number; time?: number }>();
 
   constructor(id: InstrumentId, opts: { baseUrl: string; destination?: InputNode }) {
     this.id = id;
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
-    this.destination = opts.destination;
-    this.loaded = this.init();
+    this.loaded = this.init(opts.destination);
+    // Warming is speculative. A device without Web Audio must still mount.
+    void this.loaded.catch(() => {});
   }
 
-  private hasSamples(): boolean {
-    return this.id !== 'synth';
-  }
-
-  /**
-   * Load Tone, build the fallback synth first (so queued first touches play),
-   * then build the sample sampler on top. Safe to call repeatedly.
-   */
-  private init(): Promise<void> {
-    if (!this.initPromise) {
-      this.initPromise = this.doInit();
-    }
-    return this.initPromise;
-  }
-
-  private async doInit(): Promise<void> {
+  private async init(destination?: InputNode): Promise<void> {
     const Tone = await loadTone();
-
+    if (this.disposed) return;
+    this.audio = Tone.getContext().rawContext as AudioContext;
     this.out = new Tone.Volume(this.volumeDb);
-    if (this.destination) {
-      this.out.connect(this.destination);
-    } else {
-      this.out.toDestination();
+    if (destination) this.out.connect(destination);
+    else this.out.toDestination();
+
+    if (this.id === 'synth') {
+      this.voice = new Tone.PolySynth(Tone.Synth, SYNTH_OPTIONS).connect(this.out);
+      this.flushPending();
+      return;
     }
 
-    this.synth = new Tone.PolySynth(Tone.Synth, FALLBACK_SYNTH_OPTIONS).connect(this.out);
-    this.drainQueue();
+    // Only decoded buffers go into the sampler. Tone otherwise counts even
+    // unfinished URLs when picking the nearest pitch, and one broken file
+    // would prevent the entire instrument from becoming ready.
+    this.sampler = new Tone.Sampler({ urls: {}, release: SAMPLE_SPECS[this.id].release }).connect(this.out);
+    this.voice = this.sampler;
+    const notes = sampleNotes(this.id).sort((a, b) => Math.abs(a - 60) - Math.abs(b - 60));
+    await Promise.all(notes.map((midi) => this.loadSample(midi)));
+  }
 
-    if (this.hasSamples()) {
-      const spec = SAMPLE_SPECS[this.id as Exclude<InstrumentId, 'synth'>];
-      const urls: Record<string, string> = {};
-      for (const midi of sampleNotes(this.id)) {
-        urls[noteName(midi)] = `${this.baseUrl}/sounds/${this.id}/${midi}.mp3`;
+  private async loadSample(key: number): Promise<void> {
+    if (!this.sampler || !this.audio || this.loading.has(key)) return;
+    this.loading.add(key);
+    try {
+      const buffer = await readAudio(this.audio, `${this.baseUrl}/sounds/${this.id}/${key}.mp3`);
+      if (this.disposed) return;
+      this.sampler.add(key as Unit.MidiNote, buffer);
+      this.ready.add(key);
+    } catch {
+      // A failed sample may be retried on the next attack. In the meantime
+      // the sampler can pitch a nearby real note from this same instrument.
+    } finally {
+      this.loading.delete(key);
+      this.flushPending();
+    }
+  }
+
+  private sampleKey(midi: number): number {
+    if (this.id === 'synth') return midi;
+    const { lowMidi, highMidi } = SAMPLE_SPECS[this.id];
+    return Math.max(lowMidi, Math.min(highMidi, Math.round(midi / 3) * 3));
+  }
+
+  private flushPending(): void {
+    if (!this.voice || this.disposed) return;
+    for (const [midi, attack] of this.pending) {
+      const key = this.sampleKey(midi);
+      if (this.sampler && !this.ready.has(key)) {
+        if (this.loading.has(key) || ![...this.ready].some((note) => Math.abs(note - key) <= 6)) continue;
       }
-      const out = this.out;
-      const loaded = await new Promise<boolean>((resolve) => {
-        this.sampler = new Tone.Sampler({
-          urls, release: spec.release, onload: () => resolve(true), onerror: () => resolve(false),
-        }).connect(out);
-      });
-      this.samplerReady = loaded;
+      this.pending.delete(midi);
+      this.voice.triggerAttack(noteName(midi), attack.time, attack.velocity);
     }
   }
 
-  private enqueue(command: () => void): void {
-    if (this.synth) {
-      command();
-    } else {
-      this.queue.push(command);
-    }
-  }
-
-  private drainQueue(): void {
-    const pending = this.queue;
-    this.queue = [];
-    pending.forEach((command) => command());
-  }
-
-  private pickVoice(): Voice {
-    if (this.samplerReady && this.sampler) {
-      return this.sampler;
-    }
-    // Only reachable once the fallback voice exists (commands run via enqueue).
-    return this.synth as Voice;
-  }
-
-  // Audio unlock lives in audioUnlock (it must run synchronously inside the
-  // user gesture); notes scheduled on a suspended context start when it runs.
   noteOn(midi: number, velocity: number = DEFAULT_VELOCITY, time?: number): void {
-    this.held.set(midi, velocity);
-    this.enqueue(() => {
-      if (!this.held.has(midi) && !this.sustained.has(midi)) {
-        return;
-      }
-      const voice = this.pickVoice();
-      this.activeVoice.set(midi, voice);
-      voice.triggerAttack(noteName(midi), time, velocity);
-    });
+    if (this.disposed) return;
+    // Native MIDI and scheduled previews don't necessarily have a DOM gesture.
+    if (this.audio && this.audio.state !== 'running') void resumePlayback(this.audio).catch(() => {});
+    this.sustained.delete(midi);
+    this.pending.set(midi, { velocity, time });
+    const key = this.sampleKey(midi);
+    if (this.sampler && !this.ready.has(key)) void this.loadSample(key);
+    this.flushPending();
   }
 
   noteOff(midi: number, time?: number): void {
-    this.held.delete(midi);
     if (this.sustainOn) {
       this.sustained.add(midi);
       return;
     }
-    this.enqueue(() => {
-      if (this.sustained.has(midi) || this.held.has(midi)) {
-        return;
-      }
-      this.activeVoice.get(midi)?.triggerRelease(noteName(midi), time);
-      this.activeVoice.delete(midi);
-    });
+    // Do not play a stale key after it has been lifted during loading.
+    this.pending.delete(midi);
+    this.voice?.triggerRelease(noteName(midi), time);
   }
 
   setSustain(on: boolean): void {
     this.sustainOn = on;
-    if (on) {
-      return;
-    }
-    const toRelease = [...this.sustained];
+    if (on) return;
+    for (const midi of this.sustained) this.noteOff(midi);
     this.sustained.clear();
-    for (const midi of toRelease) {
-      this.enqueue(() => {
-        if (this.held.has(midi)) {
-          return;
-        }
-        this.activeVoice.get(midi)?.triggerRelease(noteName(midi));
-        this.activeVoice.delete(midi);
-      });
-    }
   }
 
   releaseAll(): void {
-    this.held.clear();
+    this.pending.clear();
     this.sustained.clear();
-    this.activeVoice.clear();
-    this.enqueue(() => {
-      this.synth?.releaseAll();
-      this.sampler?.releaseAll();
-    });
+    this.voice?.releaseAll();
   }
 
   setVolume(db: number): void {
     this.volumeDb = db;
-    if (this.out) {
-      this.out.volume.value = db;
-    }
+    if (this.out) this.out.volume.value = db;
   }
 
   dispose(): void {
-    this.queue = [];
-    this.held.clear();
+    this.disposed = true;
+    this.pending.clear();
     this.sustained.clear();
-    this.activeVoice.clear();
-    void this.init().then(() => {
-      this.synth?.dispose();
-      this.synth = null;
-      this.sampler?.dispose();
-      this.sampler = null;
-      this.samplerReady = false;
-      this.out?.dispose();
-      this.out = null;
-    });
+    this.voice?.dispose();
+    this.voice = undefined;
+    this.sampler = undefined;
+    this.out?.dispose();
+    this.out = undefined;
   }
 }
 
-/**
- * Create a player for an instrument. Sampled instruments stream their MP3s
- * from `<baseUrl>sounds/<id>/` (pass `import.meta.env.BASE_URL`); until they
- * arrive, notes fall through to the built-in synth voice.
- */
+/** Create the selected instrument and start warming its samples immediately. */
 export function createInstrument(
   id: InstrumentId,
   opts: { baseUrl: string; destination?: InputNode },

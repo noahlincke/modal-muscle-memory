@@ -1,8 +1,5 @@
 import {
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
-  useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,6 +10,7 @@ import { unlockAudio } from '../lib/audio/audioUnlock';
 import { intervalColorForTonicAndRoot } from '../lib/theory/intervalRing';
 import type { ExerciseMode, ScalePrompt } from '../types/music';
 import { midiToPitchClass } from '../lib/theory/noteUtils';
+import { bindPianoInput } from '../lib/keyboard/pianoInput';
 import { computeVisibleRange, isWhiteKey, TOTAL_WHITE_KEY_COUNT } from '../lib/keyboard/range';
 
 interface PianoViewProps {
@@ -34,6 +32,8 @@ interface PianoViewProps {
   highlightColor: string;
   onNoteOn?: (midi: number, velocity: number) => void;
   onNoteOff?: (midi: number) => void;
+  rhythm?: React.ReactNode;
+  freePlay?: boolean;
   minWhiteKeyWidth?: number;
   centerMidi?: number;
 }
@@ -61,7 +61,6 @@ const BLACK_KEY_WIDTH_RATIO = 16 / 26;
 const DEFAULT_CENTER_MIDI = 60;
 const FINE_MIN_WHITE_KEY_WIDTH = 22;
 const COARSE_MIN_WHITE_KEY_WIDTH = 44;
-const MOUSE_VELOCITY = 0.75;
 const COMPLETED_SCALE_MARKER_COLOR = 'var(--ink-3)';
 
 function splitGuideLabel(label: string): {
@@ -190,17 +189,6 @@ function buildGuideMarkers(
   return markers;
 }
 
-function velocityForPointer(pointerType: string, clientY: number, keyElement: Element): number {
-  if (pointerType === 'mouse') {
-    return MOUSE_VELOCITY;
-  }
-
-  const rect = keyElement.getBoundingClientRect();
-  const raw = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
-  const ratio = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
-  return 0.55 + ratio * 0.35;
-}
-
 export function PianoView({
   tonic,
   mode,
@@ -220,77 +208,37 @@ export function PianoView({
   highlightColor,
   onNoteOn,
   onNoteOff,
+  rhythm,
+  freePlay,
   minWhiteKeyWidth,
   centerMidi,
 }: PianoViewProps) {
   const playable = onNoteOn !== undefined && onNoteOff !== undefined;
   const viewRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(() => (
     typeof window === 'undefined' ? 0 : window.innerWidth
   ));
   const [octaveShift, setOctaveShift] = useState(0);
   const [pressedMidis, setPressedMidis] = useState<Set<number>>(() => new Set());
 
-  const pointersRef = useRef(new Map<number, number | null>());
-  const noteCountsRef = useRef(new Map<number, number>());
-  const onNoteOnRef = useRef(onNoteOn);
-  const onNoteOffRef = useRef(onNoteOff);
-  onNoteOnRef.current = onNoteOn;
-  onNoteOffRef.current = onNoteOff;
+  const noteHandlers = useRef({ onNoteOn, onNoteOff });
+  useLayoutEffect(() => {
+    noteHandlers.current = { onNoteOn, onNoteOff };
+  }, [onNoteOn, onNoteOff]);
 
   const coarsePointer = useMemo(() => (
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
   ), []);
+  // Keep an octave available on small phones. A scale starting and ending
+  // on black keys needs a white neighbour beyond each end of the octave.
+  const octaveWidth = mode === 'scale' ? 9 : 8;
+  const touchWidth = containerWidth > 0
+    ? Math.min(COARSE_MIN_WHITE_KEY_WIDTH, Math.max(31, Math.floor(containerWidth / octaveWidth)))
+    : COARSE_MIN_WHITE_KEY_WIDTH;
   const effectiveMinWhiteKeyWidth = minWhiteKeyWidth
-    ?? (coarsePointer ? COARSE_MIN_WHITE_KEY_WIDTH : FINE_MIN_WHITE_KEY_WIDTH);
+    ?? (coarsePointer ? touchWidth : FINE_MIN_WHITE_KEY_WIDTH);
   const effectiveCenterMidi = centerMidi ?? DEFAULT_CENTER_MIDI;
-
-  const pressMidi = useCallback((midi: number, velocity: number) => {
-    const count = noteCountsRef.current.get(midi) ?? 0;
-    noteCountsRef.current.set(midi, count + 1);
-    if (count === 0) {
-      // Synchronous WebKit audio unlock; must precede the note trigger.
-      unlockAudio();
-      onNoteOnRef.current?.(midi, velocity);
-      setPressedMidis((previous) => new Set(previous).add(midi));
-    }
-  }, []);
-
-  const releaseMidi = useCallback((midi: number) => {
-    const count = (noteCountsRef.current.get(midi) ?? 0) - 1;
-    if (count > 0) {
-      noteCountsRef.current.set(midi, count);
-      return;
-    }
-
-    noteCountsRef.current.delete(midi);
-    onNoteOffRef.current?.(midi);
-    setPressedMidis((previous) => {
-      if (!previous.has(midi)) {
-        return previous;
-      }
-      const next = new Set(previous);
-      next.delete(midi);
-      return next;
-    });
-  }, []);
-
-  const releasePointer = useCallback((pointerId: number) => {
-    const midi = pointersRef.current.get(pointerId);
-    if (midi === undefined) {
-      return;
-    }
-    pointersRef.current.delete(pointerId);
-    if (midi !== null) {
-      releaseMidi(midi);
-    }
-  }, [releaseMidi]);
-
-  const releaseAllPointers = useCallback(() => {
-    for (const pointerId of [...pointersRef.current.keys()]) {
-      releasePointer(pointerId);
-    }
-  }, [releasePointer]);
 
   useLayoutEffect(() => {
     const element = viewRef.current;
@@ -305,14 +253,7 @@ export function PianoView({
       if (width <= 0) {
         return;
       }
-      setContainerWidth((previous) => {
-        // A width change rebuilds the key elements, which would strand any
-        // pointer captured to a removed key, so release held notes first.
-        if (previous !== width) {
-          releaseAllPointers();
-        }
-        return width;
-      });
+      setContainerWidth(width);
     };
 
     update();
@@ -324,27 +265,7 @@ export function PianoView({
     const observer = new ResizeObserver(update);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [releaseAllPointers]);
-
-  useEffect(() => {
-    if (!playable) {
-      return undefined;
-    }
-
-    const handleBlur = () => releaseAllPointers();
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        releaseAllPointers();
-      }
-    };
-    window.addEventListener('blur', handleBlur);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      window.removeEventListener('blur', handleBlur);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      releaseAllPointers();
-    };
-  }, [playable, releaseAllPointers]);
+  }, []);
 
   const [lowMidi, highMidi] = useMemo(() => computeVisibleRange({
     containerWidth,
@@ -352,6 +273,20 @@ export function PianoView({
     centerMidi: effectiveCenterMidi,
     octaveShift,
   }), [containerWidth, effectiveMinWhiteKeyWidth, effectiveCenterMidi, octaveShift]);
+
+  // Rebind only when the playable range changes. A normal re-render (for
+  // example, highlighting the first note of a chord) must keep every hold.
+  useLayoutEffect(() => {
+    if (!playable || !stageRef.current) return;
+    return bindPianoInput(stageRef.current, {
+      onNoteOn: (midi, velocity) => {
+        unlockAudio();
+        noteHandlers.current.onNoteOn?.(midi, velocity);
+      },
+      onNoteOff: (midi) => noteHandlers.current.onNoteOff?.(midi),
+      onPressedChange: setPressedMidis,
+    });
+  }, [playable, lowMidi, highMidi]);
 
   const visibleMidis = useMemo(() => {
     const value: number[] = [];
@@ -482,7 +417,7 @@ export function PianoView({
     return markers;
   }, [completedScaleNoteIndices, highlightColor, mode, scalePrompt]);
 
-  const targetSet = new Set([...targetNotes].slice(0, 4).sort((a, b) => a - b));
+  const targetSet = new Set(freePlay ? targetNotes : targetNotes.slice(0, 4));
   const flashcardAcceptedSet = useMemo(() => new Set(flashcardAcceptedPitchClasses), [flashcardAcceptedPitchClasses]);
   const currentScaleSet = useMemo(() => new Set(currentScalePitchClasses), [currentScalePitchClasses]);
   const nextScaleSet = useMemo(() => new Set(nextScalePitchClasses), [nextScalePitchClasses]);
@@ -498,6 +433,7 @@ export function PianoView({
 
   function toneClass(active: boolean, midi: number): string {
     if (!active) return '';
+    if (freePlay) return 'is-sounding';
     if (mode === 'guided') {
       return targetSet.has(midi) ? 'is-hit-correct' : 'is-hit-wrong';
     }
@@ -540,52 +476,6 @@ export function PianoView({
     octaveShift: octaveShift + 1,
   })[1] > highMidi, [containerWidth, effectiveCenterMidi, effectiveMinWhiteKeyWidth, highMidi, octaveShift]);
 
-  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    const keyElement = (event.target as Element).closest<HTMLElement>('[data-midi]');
-    if (!keyElement) {
-      return;
-    }
-
-    event.preventDefault();
-    if (event.pointerType === 'mouse') {
-      try {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // Pointer may already be gone; note tracking still works via map.
-      }
-    }
-
-    const midi = Number(keyElement.dataset.midi);
-    pointersRef.current.set(event.pointerId, midi);
-    pressMidi(midi, velocityForPointer(event.pointerType, event.clientY, keyElement));
-  }
-
-  function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!pointersRef.current.has(event.pointerId)) {
-      return;
-    }
-
-    const hitElement = document.elementFromPoint(event.clientX, event.clientY);
-    const keyElement = hitElement?.closest<HTMLElement>('[data-midi]') ?? null;
-    const midi = keyElement ? Number(keyElement.dataset.midi) : null;
-    if (pointersRef.current.get(event.pointerId) === midi) {
-      return;
-    }
-
-    const previousMidi = pointersRef.current.get(event.pointerId) ?? null;
-    if (previousMidi !== null) {
-      releaseMidi(previousMidi);
-    }
-    pointersRef.current.set(event.pointerId, midi);
-    if (midi !== null && keyElement) {
-      pressMidi(midi, velocityForPointer(event.pointerType, event.clientY, keyElement));
-    }
-  }
-
-  function handlePointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
-    releasePointer(event.pointerId);
-  }
-
   return (
     <div className="piano-view" ref={viewRef}>
       {mode === 'improvisation' ? (
@@ -613,12 +503,7 @@ export function PianoView({
 
       <div
         className={`piano-stage${playable ? ' is-playable' : ''}`.trim()}
-        onPointerDown={playable ? handlePointerDown : undefined}
-        onPointerMove={playable ? handlePointerMove : undefined}
-        onPointerUp={playable ? handlePointerEnd : undefined}
-        onPointerCancel={playable ? handlePointerEnd : undefined}
-        onLostPointerCapture={playable ? handlePointerEnd : undefined}
-        onContextMenu={playable ? (event) => event.preventDefault() : undefined}
+        ref={stageRef}
         onClick={playable ? (event) => event.stopPropagation() : undefined}
       >
         <div className="piano-white-row">
@@ -684,8 +569,8 @@ export function PianoView({
               .filter(Boolean)
               .join(' ');
             const style: CSSProperties = {
-              left: `${key.left}%`,
-              width: `${(key.right - key.left)}%`,
+              left: `${key.centerX}%`,
+              width: `calc(${key.right - key.left}% / var(--black-stem-ratio, 1))`,
               ...guideStyle,
             };
 
@@ -715,7 +600,7 @@ export function PianoView({
         </div>
       </div>
 
-      {showOctaveControls ? (
+      {showOctaveControls || rhythm ? (
         <div className="piano-octave-bar">
           <button
             type="button"
@@ -731,6 +616,7 @@ export function PianoView({
               <path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
+          {rhythm}
           <button
             type="button"
             className="piano-octave-button higher"

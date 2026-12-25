@@ -1,0 +1,4 @@
+/*
+  Content-Security-Policy: script-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'
+  Referrer-Policy: no-referrer
+  Cache-Control: public, no-cache, no-transform
