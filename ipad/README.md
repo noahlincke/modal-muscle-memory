@@ -1,6 +1,6 @@
 # iPhone and iPad practice
 
-The iOS and iPadOS 16+ host serves the production practice bundle from `practice://app` in WKWebView. This host and the [Mac Catalyst app](../README.md#mac-app) inject `window.mmmMidi`. CoreMIDI delivers MIDI 1.0 channel messages to the existing MIDI parser, chord/scale capture and preview. The normal browser build still uses Web MIDI. No web server, MIDI output, Bluetooth pairing UI or cloud login is required.
+The iOS and iPadOS 16+ host serves the production practice bundle from `practice://app` in WKWebView. This host and the [Mac Catalyst app](../guides/development.md#mac-app) inject `window.mmmMidi`. CoreMIDI delivers MIDI 1.0 channel messages to the existing MIDI parser, chord/scale capture and preview. The normal browser build still uses Web MIDI. No web server, MIDI output, Bluetooth pairing UI or cloud login is required.
 
 ## Build and check without a device
 
